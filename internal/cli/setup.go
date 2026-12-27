@@ -734,6 +734,11 @@ func provisionDTrackAPIKey(root, domain string, dryRun bool) bool {
 			fmt.Printf("WARN: Could not write secrets/dtrack-metrics.key (%v).\n", err)
 			return false
 		}
+		if err := os.Chmod(tmpPath, 0o444); err != nil {
+			_ = os.Remove(tmpPath)
+			fmt.Printf("WARN: Could not chmod secrets/dtrack-metrics.key (%v).\n", err)
+			return false
+		}
 		if err := os.Rename(tmpPath, keyPath); err != nil {
 			_ = os.Remove(tmpPath)
 			fmt.Printf("WARN: Could not replace secrets/dtrack-metrics.key (%v).\n", err)

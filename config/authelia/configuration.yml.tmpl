@@ -59,6 +59,7 @@ identity_providers:
       - client_id: "dtrack"
         client_name: "Dependency-Track"
         public: true
+        consent_mode: implicit
         require_pkce: true
         pkce_challenge_method: "S256"
         authorization_policy: one_factor
@@ -79,6 +80,7 @@ identity_providers:
       - client_id: "hawkbit"
         client_name: "hawkBit OTA"
         public: true
+        consent_mode: implicit
         require_pkce: true
         pkce_challenge_method: "S256"
         authorization_policy: one_factor

@@ -1958,20 +1958,39 @@ func newHandlerWithClient(cfg Config, store *Store, oscrat *OscratClient) http.H
 				fwFiles = append(fwFiles, f)
 			}
 		}
-		if len(sbomFiles) == 1 {
-			results["dtrack"] = ingestDTrack(cfg, product, version, sbomFiles[0])
-		} else if len(sbomFiles) > 1 {
-			dtMap := make(map[string]string, len(sbomFiles))
-			overall := "http_200"
+		if len(sbomFiles) > 0 {
+			var spdxBatch, cdxFiles []uploadedFile
 			for _, sf := range sbomFiles {
-				st := ingestDTrack(cfg, product, version, sf)
-				dtMap[sf.name] = st
-				if !strings.HasPrefix(st, "http_20") && overall == "http_200" {
-					overall = st
+				if isSPDXFile(sf) {
+					spdxBatch = append(spdxBatch, sf)
+				} else {
+					cdxFiles = append(cdxFiles, sf)
 				}
 			}
-			results["dtrack"] = overall
-			results["dtrack_files"] = dtMap
+			if len(spdxBatch) > 0 {
+				converted, convErr := convertSPDXFilesToCycloneDX(product, version, spdxBatch)
+				if convErr != nil {
+					results["dtrack"] = "spdx_convert_error"
+				} else {
+					tempPaths = append(tempPaths, converted.path)
+					cdxFiles = append(cdxFiles, converted)
+				}
+			}
+			if len(cdxFiles) == 1 {
+				results["dtrack"] = ingestDTrack(cfg, product, version, cdxFiles[0])
+			} else if len(cdxFiles) > 1 {
+				dtMap := make(map[string]string, len(cdxFiles))
+				overall := "http_200"
+				for _, sf := range cdxFiles {
+					st := ingestDTrack(cfg, product, version, sf)
+					dtMap[sf.name] = st
+					if !strings.HasPrefix(st, "http_20") && overall == "http_200" {
+						overall = st
+					}
+				}
+				results["dtrack"] = overall
+				results["dtrack_files"] = dtMap
+			}
 		}
 		if len(fwFiles) > 0 {
 			results["hawkbit"] = ingestHawkbit(cfg, product, version, vendor, hawkbitType, fwFiles)

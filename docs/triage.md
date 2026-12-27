@@ -71,7 +71,9 @@ is missing:
   returns HTTP `413` when exceeded). It requires `Authorization: Bearer <token>` (global or per-product
   via `INGEST_TOKENS_FILE`), accepts multipart fields `product`, `version`, optional `vendor`, optional
   `hawkbit_type` (`os` default, or `app` for Zephyr/application `bApp` updates), plus single or multiple
-  `sbom`, `firmware`, `signature`, and `artifact` files (preserving relative folder paths such as
+  `sbom` (CycloneDX JSON/XML, or raw SPDX 2.2/2.3 tag-value/JSON files which are automatically merged
+  and converted to CycloneDX 1.5 for Dependency-Track while archiving the original SPDX files in
+  SeaweedFS), `firmware`, `signature`, and `artifact` files (preserving relative folder paths such as
   `boot/u-boot.bin` while rejecting `..` traversal), streams uploads to `/tmp` rather than buffering in
   RAM, and returns `sha256` digests for all archived artifacts.
 - `POST /v1/sign` and `GET /v1/sign/keys/<key>` are routed separately through Traefik at

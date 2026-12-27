@@ -291,7 +291,7 @@ services:
   #    Stage 2 pulls pinned @sha256 Cosign-signed image from registry.
   #    For local dev builds from OSCRAT_SRC, layer docker-compose.dev.yml.
   oscrat-frontend:
-    image: ${OSCRAT_FRONTEND_IMAGE:-oscrat-frontend:local}
+    image: ${OSCRAT_FRONTEND_IMAGE:-ghcr.io/arifbalik/oscrat-frontend:c2e4eeb@sha256:275b682353b5d047d2ef3616e52864cd85b1b4f73ddc37e8f1f64c9ce3e86907}
     <<: [*restart, *hardening]
     user: "1000:1000"
     mem_limit: ${OSCRAT_UI_MEM_LIMIT:-1g}
@@ -376,7 +376,7 @@ services:
   # ==========================================================
   oscrat-jobrunner:
     profiles: ["oscrat-worker"]
-    image: ${OSCRAT_JOBRUNNER_IMAGE:-oscrat-jobrunner:local}
+    image: ${OSCRAT_JOBRUNNER_IMAGE:-ghcr.io/arifbalik/oscrat-jobrunner:c2e4eeb@sha256:4ea0fb61ded38123c8e41499cd8b832907564f7b7e4ae1701c0671a4a74f73ddc37e8f1f64c9ce3e86907}
     <<: [*restart, *hardening]
     cap_drop: [ALL]
     tmpfs:

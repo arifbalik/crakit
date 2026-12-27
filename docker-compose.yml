@@ -596,7 +596,7 @@ services:
   # NOTE: hawkbit/hawkbit-update-server:1.2.2 is amd64/linux only (no arm64 manifest).
   hawkbit:
     profiles: ["ota"]
-    image: ${HAWKBIT_IMAGE:-ghcr.io/arifbalik/hawkbit-update-server:1.2.2@sha256:26a85c77097188f3cc5b0dc72e7e96471a551bb22bc2f9a9a39363da95dbe8a4}
+    image: ${HAWKBIT_IMAGE:-ghcr.io/arifbalik/hawkbit-update-server:1.2.2@sha256:125b60e49efe74c2a68ad5128a98681b44456f52aebc42d3576f0df8145e266c}
     <<: [*restart, *hardening]
     mem_limit: ${HAWKBIT_MEM_LIMIT:-1g}
     cpus: ${HAWKBIT_CPUS:-2.0}

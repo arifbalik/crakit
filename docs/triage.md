@@ -4,7 +4,7 @@
 a `FROM scratch` container. It sits between your CI pipelines, Dependency-Track, SeaweedFS, hawkBit, and
 OSCRAT so client repos do not have to carry custom upload scripts or talk to internal services directly.
 
-It handles two flows:
+It handles three flows:
 
 1. Receiving Dependency-Track vulnerability webhooks (`/webhook/dtrack`), verifying `X-Triage-Token`,
    HMAC `X-Signature-256`, or Dependency-Track v5 `X-Webhook-Signature`, rejecting replays, parsing both
@@ -16,6 +16,9 @@ It handles two flows:
 2. Accepting a single `multipart/form-data` release upload from CI (`/v1/release`), streaming files to
    temp disk with SHA-256 digests, and fanning them out internally to Dependency-Track, SeaweedFS, and
    hawkBit.
+3. Proxying generic artifact or digest signing requests (`/v1/sign` and `/v1/sign/keys/<key>`) to the
+   isolated OpenBao Transit KMS (`--profile signing`) using a separate Bearer token and least-privilege
+   OpenBao signer policy. See [signing.md](signing.md) for the full signing API contract.
 
 ## Configuration
 
@@ -31,6 +34,12 @@ is missing:
   (`/run/secrets/ingest_token`).
 - `INGEST_TOKENS_FILE`: optional per-product token map (`product=token` lines) so CI pipelines can be
   scoped to individual products.
+- `SIGN_TOKEN_FILE`: global Bearer token file authorizing `POST /v1/sign` and `GET /v1/sign/keys/<key>`
+  (`/run/secrets/sign_token`).
+- `SIGN_TOKENS_FILE`: optional per-key token map (`key=token` lines) scoping signing tokens to individual
+  OpenBao Transit keys.
+- `OPENBAO_URL` and `OPENBAO_TOKEN_FILE`: OpenBao Transit endpoint on `signing_internal` and scoped
+  least-privilege signer token (`/run/secrets/openbao_signer_token`).
 - `ALERT_WEBHOOK_URL`: optional outbound webhook URL for Article 14 deadline timer notifications
   (advisory alerts only; `auto_submit` remains `false`).
 - `DT_URL` and `DT_API_KEY_FILE`: Dependency-Track API URL and key for `/v1/release` SBOM uploads.
@@ -58,11 +67,15 @@ is missing:
   supports CVE, GHSA, OSV, RUSTSEC, and PYSEC advisories, writes a draft JSON file for KEV or actively
   exploited advisories, and forwards findings to OSCRAT (retrying via `pending_retry` if OSCRAT is
   temporarily unavailable).
-- `POST /v1/release` is the only route exposed through Traefik (`https://ingest.<domain>/v1/release`,
-  100 MiB limit; returns HTTP `413` when exceeded). It requires `Authorization: Bearer <token>` (global
-  or per-product via `INGEST_TOKENS_FILE`), accepts multipart fields `product`, `version`, optional
-  `vendor`, plus files `sbom`, `firmware`, or extra release artifacts, streams uploads to `/tmp` rather
-  than buffering in RAM, and returns `sha256` digests for archived artifacts.
+- `POST /v1/release` is routed through Traefik at `https://ingest.<domain>/v1/release` (100 MiB limit;
+  returns HTTP `413` when exceeded). It requires `Authorization: Bearer <token>` (global or per-product
+  via `INGEST_TOKENS_FILE`), accepts multipart fields `product`, `version`, optional `vendor`, optional
+  `hawkbit_type` (`os` default, or `app` for Zephyr/application `bApp` updates), plus files `sbom`,
+  `firmware`, and any extra release artifacts (such as detached `signature` files), streams uploads to
+  `/tmp` rather than buffering in RAM, and returns `sha256` digests for all archived artifacts.
+- `POST /v1/sign` and `GET /v1/sign/keys/<key>` are routed separately through Traefik at
+  `https://sign.<domain>/v1/sign` and require `Authorization: Bearer <sign_token>`. See
+  [signing.md](signing.md) and the reusable GitHub Actions in `actions/sign` and `actions/release`.
 
 ## Setup and product onboarding
 

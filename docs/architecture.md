@@ -11,14 +11,16 @@ Optional profiles follow the same isolation model unless noted below.
 
 ```mermaid
 flowchart LR
-  SRC["Embedded Firmware / Linux CI<br/>or Legacy binwalk+syft"] -->|POST /v1/release| TB["triage-bridge<br/>(crakit serve, FROM scratch)"]
+  SRC["Embedded Firmware / Linux CI<br/>or GitHub Actions"] -->|POST /v1/sign| TB["triage-bridge<br/>(crakit serve, FROM scratch)"]
+  SRC -->|POST /v1/release| TB
+  TB -->|Transit sign (signing_internal)| BAO["OpenBao Transit KMS<br/>(optional signing profile)"]
   TB -->|SPDX / CycloneDX| DT["Dependency-Track<br/>(isolated dtrack-db)"]
   TB -->|archive + SHA-256| S3["SeaweedFS S3<br/>(archive_internal, non-Admin IAM)"]
   TB -->|firmware + dist set| HB["hawkBit OTA<br/>(optional ota profile)"]
   DT -->|webhook: token / HMAC / DT v5| TB
   TB -->|Art. 14 drafts + vuln sync| OSCRAT["OSCRAT UI<br/>(UID 1000, isolated oscrat-db)"]
   OSCRAT -->|OpenVEX| DT
-  TLS["Customer TLS cert<br/>(or local-ca fallback)"] --> TR["Traefik<br/>(traefik_edge, no docker.sock,<br/>JSON redacted logs)"]
+  TLS["Customer TLS cert<br/>(or local-ca / Cloudflare Tunnel)"] --> TR["Traefik<br/>(traefik_edge, no docker.sock,<br/>JSON redacted logs)"]
   SEC["Per-service Docker secrets<br/>(./secrets/ 0700 + host LUKS)"] -.->|only own secret| DT
   SEC -.->|only own secret| OSCRAT
   SEC -.->|only own secret| S3
@@ -41,13 +43,14 @@ flowchart LR
 | OSCRAT worker | `oscrat-jobrunner` | `oscrat-worker` | `oscrat_internal` | `syft`/`grype`/`oscap-report`; scoped env secret |
 | Lightweight Git/CI | Gitea (+ `gitea-db`), Woodpecker | `gitea` | `edge_gitea`, `edge_woodpecker`, `gitea_internal` | Off-host `woodpecker-agent` via `ci-grpc` |
 | GitLab CE + Runner | `gitlab`, `gitlab-runner` | `gitlab` | `edge_gitlab`, `gitlab_internal` | Conflicts with `gitea`; `gitlab-ce` is `linux/amd64`-only; runner mounts `docker.sock` |
-| OTA fleet rollout | hawkBit, `hawkbit-db`, `hawkbit-ui` | `ota` | `edge_hawkbit`, `hawkbit_internal` | Admin `ota.*` and device `ota-ddi.*`; `hawkbit` and `hawkbit-ui` are `linux/amd64`-only |
+| OTA fleet rollout | hawkBit, `hawkbit-db`, `hawkbit-ui` | `ota` | `edge_hawkbit`, `hawkbit_internal` | Admin `ota.*` and device `ota-ddi.*`; multi-arch `amd64` and `arm64` |
+| Generic signing KMS | OpenBao (`openbao/openbao:2.7.4`) | `signing` | `signing_internal` | Isolated Transit KMS (`raft` storage, stdout audit); exposed only via `sign.*` `/v1/sign` |
 | Observability hub | Prometheus, `crakit-exporter`, Grafana | `core` | `obs_internal`, `edge_grafana` | CRA posture table and health at `https://<domain>` |
 | Long-term metrics | VictoriaMetrics, VictoriaLogs | `observability` | `obs_internal` | Internal-only; SSH tunnel or VPN access only |
 | Remote ops mesh | Headscale (BSD-3-Clause) | `vpn` | `edge_headscale` | Opt-in; metrics on `127.0.0.1:9090`; off in air-gap |
 | Single sign-on | Authelia (Apache-2.0) | `sso` | `edge_authelia` | SSO portal and Traefik `ForwardAuth` at `auth.*` |
-| Encrypted backup | Restic + `host/backup.sh` | `backup` | `backup_egress` | Logical `pg_dump`, quiesced volumes, `./secrets` |
-| Triage and ingest | `triage-bridge` (`FROM scratch`) | `core` | `triage_internal`, `edge_*`, `archive_internal` | `128m` default limit, `/tmp` streaming, retry queue, scoped tokens, optional alert webhook |
+| Encrypted backup | Restic + `host/backup.sh` | `backup` | `backup_egress` | Logical `pg_dump`, quiesced volumes (including `openbao_data`), `./secrets` |
+| Triage, ingest, sign | `triage-bridge` (`FROM scratch`) | `core` | `triage_internal`, `edge_*`, `archive_internal`, `signing_internal` | `128m` default limit, `/tmp` streaming, retry queue, scoped ingest/sign tokens, alert webhook |
 
 ## Hard security boundaries
 
@@ -80,12 +83,15 @@ flowchart LR
    services (`trap` restarts on exit), backs up `./secrets/`, `.env`, and `config/` encrypted off-box,
    runs `restic check --read-data-subset=5%`, and deletes temp `.dump` files immediately. Keep snapshots
    at least 5 years with an escrowed `RESTIC_PASSWORD` and quarterly restore drills.
-9. All 19 upstream container images in `docker-compose.yml` are pinned to verified `@sha256:` digests;
-   `oscrat-frontend`, `oscrat-jobrunner`, and `crakit` remain `:local` until published to GHCR.
-   `hawkbit`, `hawkbit-ui`, and `gitlab-ce` are `linux/amd64`-only. Air-gapped customers pull and save
-   images on their own connected staging PC so the publisher does not redistribute GPL or AGPL layers.
-10. Production firmware signing stays offline. See [provisioning.md](provisioning.md): CI signs staging
-    only; production signing uses offline keys or a PKCS#11 HSM.
+9. All 20 upstream container images in `docker-compose.yml` are pinned to verified `@sha256:` digests;
+   `oscrat-frontend`, `oscrat-jobrunner`, `hawkbit`, `hawkbit-ui`, and `crakit` are published as
+   multi-arch (`linux/amd64` + `linux/arm64`) images. Only `gitlab-ce` remains `linux/amd64`-only.
+   Air-gapped customers pull and save images on their own connected staging PC so the publisher does not
+   redistribute GPL or AGPL layers.
+10. Private signing keys never enter external CI runners. Use the opt-in `signing` profile (OpenBao
+    Transit KMS on `signing_internal` with non-exportable keys, audit logs, and separate `sign.token`) for
+    automated release signing, or keep production root keys offline / inside a PKCS#11 HSM. See
+    [signing.md](signing.md) and [provisioning.md](provisioning.md).
 11. ENISA Art. 14 filings stay human-in-the-loop. Legal responsibility remains with the manufacturer;
     never auto-submit.
 

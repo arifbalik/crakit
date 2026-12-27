@@ -25,19 +25,22 @@ Bootstrap (`Eclipse Leshan`) with rotating PSK or DTLS client cert. For zero-tou
 ## 3. Secrets and production signing boundary
 
 Core per-service secrets live in `./secrets/` (mode `0700` on a LUKS-encrypted host disk), mounted
-read-only per container via Docker `secrets:` so the stack self-heals on reboot with no manual unseal.
+read-only per container via Docker `secrets:` so the core stack self-heals on reboot with no manual
+unseal.
 
-`woodpecker-agent` runs on a separate VM or host, never on `crakit` core, so CI jobs cannot access the
-host `docker.sock` or `./secrets/`.
-
-The production MCUboot, RAUC, or OTA root private key stays offline or inside a PKCS#11 HSM or YubiKey,
-unlocked only after the HIL gate passes and a human approves.
+External CI runners never hold private firmware signing keys. Enable the opt-in `--profile signing`
+(OpenBao Transit KMS on `signing_internal`) so CI calls `POST https://sign.<domain>/v1/sign` with a
+dedicated `CRA_SIGN_TOKEN` while non-exportable private keys remain encrypted inside the box with every
+signature operation audit-logged (see [signing.md](signing.md)). For higher-assurance production roots,
+keep the root signing key offline or inside a PKCS#11 HSM or YubiKey, unlocked only after HIL gates pass
+and human approval is recorded.
 
 ## 4. Release ingest and EOL
 
-CI publishes releases through `POST https://ingest.<domain>/v1/release` using `multipart/form-data`
-fields `product`, `version`, optional `vendor`, plus `sbom` and `firmware` files (see
-[triage.md](triage.md)).
+After signing, CI publishes releases through `POST https://ingest.<domain>/v1/release` (or the reusable
+`actions/release` GitHub Action) using `multipart/form-data` fields `product`, `version`, optional
+`vendor`, optional `hawkbit_type` (`os` or `app`), plus `sbom`, `firmware`, and optional `signature`
+files (see [triage.md](triage.md)).
 
 When a product version reaches end of life, publish revoked serials to the device CA CRL or OCSP and
 stop targeting the distribution set in hawkBit while Dependency-Track keeps its archived SBOM under KEV

@@ -70,6 +70,8 @@ type Config struct {
 	OscratAuthPassword string
 	IngestToken        string
 	IngestTokens       map[string]string
+	SignToken          string
+	SignTokens         map[string]string
 	AlertWebhookURL    string
 	MaxIngestBytes     int64
 	DTrackURL          string
@@ -183,6 +185,14 @@ func LoadConfigFromEnv() (Config, error) {
 		}
 	}
 
+	var signTokens map[string]string
+	if stf := strings.TrimSpace(os.Getenv("SIGN_TOKENS_FILE")); stf != "" {
+		signTokens, err = loadSignTokensFile(stf)
+		if err != nil {
+			return Config{}, err
+		}
+	}
+
 	var oscratToken string
 	if tf := strings.TrimSpace(os.Getenv("OSCRAT_API_TOKEN_FILE")); tf != "" {
 		oscratToken, err = readSecretFile(tf, "OSCRAT_API_TOKEN_FILE")
@@ -252,6 +262,8 @@ func LoadConfigFromEnv() (Config, error) {
 		OscratAuthPassword: readOptionalFile(strings.TrimSpace(os.Getenv("OSCRAT_AUTH_PASSWORD_FILE"))),
 		IngestToken:        readOptionalFile(strings.TrimSpace(os.Getenv("INGEST_TOKEN_FILE"))),
 		IngestTokens:       ingestTokens,
+		SignToken:          readOptionalFile(strings.TrimSpace(os.Getenv("SIGN_TOKEN_FILE"))),
+		SignTokens:         signTokens,
 		AlertWebhookURL:    alertWebhookURL,
 		DTrackURL:          strings.TrimSpace(os.Getenv("DT_URL")),
 		DTrackAPIKey:       readOptionalFile(strings.TrimSpace(os.Getenv("DT_API_KEY_FILE"))),
@@ -1915,54 +1927,11 @@ func newHandlerWithClient(cfg Config, store *Store, oscrat *OscratClient) http.H
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid hawkbit_type"})
 			return
 		}
-		signFormat := fields["sign_format"]
-		if signFormat != "" && signFormat != "mcuboot" && signFormat != "detached" {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid sign_format"})
-			return
-		}
-		signKey := fields["sign_key"]
-		if signKey == "" {
-			signKey = product
-		} else if !productRe.MatchString(signKey) {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid sign_key"})
-			return
-		}
 		if len(files) == 0 {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "at least one file is required"})
 			return
 		}
 		results := map[string]any{}
-		if signFormat != "" {
-			signedAny := false
-			for i := range files {
-				if files[i].field != "firmware" {
-					continue
-				}
-				signedFW, detachedSig, sum, signErr := signFirmwareFile(cfg, signKey, version, signFormat, files[i])
-				if signErr != nil {
-					writeJSON(w, http.StatusBadGateway, map[string]string{
-						"error":  "signing_failed",
-						"detail": signErr.Error(),
-					})
-					return
-				}
-				if signedFW != nil {
-					tempPaths = append(tempPaths, signedFW.path)
-					files[i] = *signedFW
-				}
-				if detachedSig != nil {
-					tempPaths = append(tempPaths, detachedSig.path)
-					files = append(files, *detachedSig)
-				}
-				results["signing"] = sum
-				signedAny = true
-				break
-			}
-			if !signedAny {
-				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "sign_format requires firmware file"})
-				return
-			}
-		}
 		for _, f := range files {
 			if f.field == "sbom" {
 				results["dtrack"] = ingestDTrack(cfg, product, version, f)
@@ -1988,6 +1957,8 @@ func newHandlerWithClient(cfg Config, store *Store, oscrat *OscratClient) http.H
 			"results": results,
 		})
 	})
+
+	registerSigningRoutes(mux, cfg, maxIngest)
 
 	return mux
 }

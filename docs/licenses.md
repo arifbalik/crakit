@@ -29,7 +29,8 @@ redistribution of Alpine or Debian GPL/LGPL image layers.
 | step-ca (`smallstep/step-ca:0.27.5`) | `local-ca` | Apache-2.0 | Optional dev/lab internal CA; split passwords |
 | Gitea (`gitea/gitea:1.27.3`) | `gitea` | MIT | Optional Git SCM |
 | Woodpecker Server (`woodpeckerci/woodpecker-server:v3.20.1`) | `gitea` | Apache-2.0 | Agent runs on separate host/VM via `ci-grpc` |
-| Eclipse hawkBit (`hawkbit-update-server:1.0.4`, `hawkbit-ui:1.2.2`) | `ota` | EPL-2.0 | Optional fleet OTA (`linux/amd64` only) |
+| Eclipse hawkBit (`hawkbit`, `hawkbit-ui`) | `ota` | EPL-2.0 | Optional fleet OTA (multi-arch `amd64` + `arm64` builds) |
+| OpenBao (`openbao/openbao:2.7.4`) | `signing` | MPL-2.0 | Optional isolated Transit KMS signing server (`raft` storage, stdout audit) |
 | Prometheus (`prom/prometheus:v3.0.1`) | `core` | Apache-2.0 | Internal-only metrics scraping |
 | Grafana (`grafana/grafana:11.5.2`) | `core` | AGPL-3.0 | Sole AGPL exception; unmodified upstream image |
 | VictoriaMetrics / VictoriaLogs | `observability` | Apache-2.0 | `v1.106.1` / `v1.0.0-victorialogs`; internal-only |
@@ -43,8 +44,7 @@ redistribution of Alpine or Debian GPL/LGPL image layers.
 
 | Excluded | Reason | Replacement / status |
 |---|---|---|
-| HashiCorp Vault (>= 1.15) | BSL 1.1 (non-OSI) | Not used |
-| OpenBao | Operational reboot deadlock (Shamir 2-of-3) | Per-service Docker secrets + host LUKS |
+| HashiCorp Vault (>= 1.15) | BSL 1.1 (non-OSI) | OpenBao (`MPL-2.0`, opt-in `signing` profile only; core uses Docker secrets + host LUKS) |
 | Nebula | Redundant second VPN profile | Standardized on Headscale (`vpn`) |
 | ZeroTier (`ZeroTierOne`) | BSL 1.1 (core) / MPL (parts) | Headscale (BSD-3-Clause) |
 | Tailscale SaaS | Proprietary control plane (BYO only) | Headscale (BSD-3-Clause) |

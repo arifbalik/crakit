@@ -1,0 +1,192 @@
+name: "crakit release"
+description: "Ingest an SBOM, firmware/release artifact, and optional detached signature into crakit (/v1/release)."
+
+inputs:
+  url:
+    description: "Base URL of the crakit ingest endpoint (e.g. https://ingest.example.com or https://ingest.example.com/v1/release)"
+    required: true
+  token:
+    description: "Bearer token from secrets/ingest.token (or per-product INGEST_TOKENS_FILE)"
+    required: true
+  product:
+    description: "Product slug (alphanumeric, dots, underscores, hyphens)"
+    required: true
+  version:
+    description: "Release version string (e.g. 1.2.3)"
+    required: true
+  vendor:
+    description: "Optional vendor string recorded in hawkBit metadata"
+    required: false
+    default: ""
+  sbom:
+    description: "Optional path to a CycloneDX or SPDX SBOM file"
+    required: false
+    default: ""
+  firmware:
+    description: "Optional path to the signed firmware or release artifact"
+    required: false
+    default: ""
+  signature:
+    description: "Optional path to a detached signature file to archive alongside the release"
+    required: false
+    default: ""
+  hawkbit-type:
+    description: "Optional hawkBit software module / distribution set type: os (default) or app"
+    required: false
+    default: ""
+  require-dtrack:
+    description: "Fail the step if sbom was provided and Dependency-Track did not return HTTP 2xx"
+    required: false
+    default: "true"
+  require-hawkbit:
+    description: "Fail the step if firmware was provided and hawkBit did not return created/exists"
+    required: false
+    default: "false"
+  ca-cert:
+    description: "Optional path to a custom CA certificate bundle for curl --cacert"
+    required: false
+    default: ""
+
+outputs:
+  dtrack-status:
+    description: "Dependency-Track ingest result string"
+    value: ${{ steps.release.outputs.dtrack_status }}
+  hawkbit-status:
+    description: "hawkBit ingest result string"
+    value: ${{ steps.release.outputs.hawkbit_status }}
+  sbom-sha256:
+    description: "SHA-256 digest of the ingested SBOM (if uploaded)"
+    value: ${{ steps.release.outputs.sbom_sha256 }}
+  firmware-sha256:
+    description: "SHA-256 digest of the ingested firmware (if uploaded)"
+    value: ${{ steps.release.outputs.firmware_sha256 }}
+  response-json:
+    description: "Full JSON response from /v1/release"
+    value: ${{ steps.release.outputs.response_json }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Publish release artifacts to crakit /v1/release
+      id: release
+      shell: bash
+      env:
+        CRA_INGEST_URL: ${{ inputs.url }}
+        CRA_INGEST_TOKEN: ${{ inputs.token }}
+        CRA_PRODUCT: ${{ inputs.product }}
+        CRA_VERSION: ${{ inputs.version }}
+        CRA_VENDOR: ${{ inputs.vendor }}
+        CRA_SBOM: ${{ inputs.sbom }}
+        CRA_FIRMWARE: ${{ inputs.firmware }}
+        CRA_SIGNATURE: ${{ inputs.signature }}
+        CRA_HAWKBIT_TYPE: ${{ inputs.hawkbit-type }}
+        CRA_REQUIRE_DTRACK: ${{ inputs.require-dtrack }}
+        CRA_REQUIRE_HAWKBIT: ${{ inputs.require-hawkbit }}
+        CRA_CA_CERT: ${{ inputs.ca-cert }}
+      run: |
+        set -euo pipefail
+        if [ -z "$CRA_SBOM" ] && [ -z "$CRA_FIRMWARE" ] && [ -z "$CRA_SIGNATURE" ]; then
+          echo "::error::At least one of 'sbom', 'firmware', or 'signature' must be provided."
+          exit 1
+        fi
+
+        endpoint="${CRA_INGEST_URL%/}"
+        case "$endpoint" in
+          */v1/release) ;;
+          *) endpoint="${endpoint}/v1/release" ;;
+        esac
+
+        curl_args=(
+          -sS -w $'\n%{http_code}' -X POST "$endpoint"
+          -H "Authorization: Bearer ${CRA_INGEST_TOKEN}"
+          -F "product=${CRA_PRODUCT}"
+          -F "version=${CRA_VERSION}"
+        )
+        [ -n "$CRA_CA_CERT" ] && curl_args+=(--cacert "$CRA_CA_CERT")
+        [ -n "$CRA_VENDOR" ] && curl_args+=(-F "vendor=${CRA_VENDOR}")
+        [ -n "$CRA_HAWKBIT_TYPE" ] && curl_args+=(-F "hawkbit_type=${CRA_HAWKBIT_TYPE}")
+
+        sbom_base=""
+        if [ -n "$CRA_SBOM" ]; then
+          if [ ! -f "$CRA_SBOM" ]; then
+            echo "::error::SBOM file not found: ${CRA_SBOM}"
+            exit 1
+          fi
+          sbom_base=$(basename "$CRA_SBOM")
+          curl_args+=(-F "sbom=@${CRA_SBOM}")
+        fi
+
+        fw_base=""
+        if [ -n "$CRA_FIRMWARE" ]; then
+          if [ ! -f "$CRA_FIRMWARE" ]; then
+            echo "::error::Firmware file not found: ${CRA_FIRMWARE}"
+            exit 1
+          fi
+          fw_base=$(basename "$CRA_FIRMWARE")
+          curl_args+=(-F "firmware=@${CRA_FIRMWARE}")
+        fi
+
+        if [ -n "$CRA_SIGNATURE" ]; then
+          if [ ! -f "$CRA_SIGNATURE" ]; then
+            echo "::error::Signature file not found: ${CRA_SIGNATURE}"
+            exit 1
+          fi
+          curl_args+=(-F "signature=@${CRA_SIGNATURE}")
+        fi
+
+        resp=$(curl "${curl_args[@]}")
+        code=$(printf '%s' "$resp" | tail -n1)
+        body=$(printf '%s' "$resp" | sed '$d')
+        echo "crakit /v1/release HTTP ${code}: ${body}"
+
+        if [ "$code" != "201" ]; then
+          echo "::error::crakit /v1/release failed with HTTP ${code}"
+          exit 1
+        fi
+
+        dtrack_status=$(printf '%s' "$body" | jq -r '.results.dtrack // empty')
+        hawkbit_status=$(printf '%s' "$body" | jq -r '.results.hawkbit // empty')
+        sbom_sha=$([ -n "$sbom_base" ] && printf '%s' "$body" | jq -r --arg k "$sbom_base" '.sha256[$k] // empty' || true)
+        fw_sha=$([ -n "$fw_base" ] && printf '%s' "$body" | jq -r --arg k "$fw_base" '.sha256[$k] // empty' || true)
+
+        if [ -n "$CRA_SBOM" ] && [ "$CRA_REQUIRE_DTRACK" = "true" ]; then
+          case "$dtrack_status" in
+            http_20*) ;;
+            *)
+              echo "::error::Dependency-Track ingest did not succeed: ${dtrack_status}"
+              exit 1
+              ;;
+          esac
+        fi
+
+        if [ -n "$CRA_FIRMWARE" ] && [ "$CRA_REQUIRE_HAWKBIT" = "true" ]; then
+          case "$hawkbit_status" in
+            created|exists) ;;
+            *)
+              echo "::error::hawkBit ingest did not succeed: ${hawkbit_status}"
+              exit 1
+              ;;
+          esac
+        fi
+
+        {
+          echo "dtrack_status=${dtrack_status}"
+          echo "hawkbit_status=${hawkbit_status}"
+          echo "sbom_sha256=${sbom_sha}"
+          echo "firmware_sha256=${fw_sha}"
+          echo "response_json<<CRAKIT_EOF"
+          printf '%s\n' "$body"
+          echo "CRAKIT_EOF"
+        } >> "$GITHUB_OUTPUT"
+
+        if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+          {
+            echo "### crakit release ingested: \`${CRA_PRODUCT}\` \`${CRA_VERSION}\`"
+            echo ""
+            echo "| Target | Status |"
+            echo "| :--- | :--- |"
+            [ -n "$dtrack_status" ] && echo "| Dependency-Track | \`${dtrack_status}\` |"
+            [ -n "$hawkbit_status" ] && echo "| Eclipse hawkBit | \`${hawkbit_status}\` |"
+            echo "| SeaweedFS archive | \`ingested\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
+        fi

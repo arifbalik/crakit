@@ -137,6 +137,8 @@ secrets:
     file: ./secrets/triage-webhook.secret
   ingest_token:
     file: ./secrets/ingest.token
+  sign_token:
+    file: ./secrets/sign.token
   oscrat_admin_password:
     file: ./secrets/oscrat-admin.pass
   grafana_admin_password:
@@ -787,6 +789,7 @@ services:
       - TRIAGE_STATE_DIR=/data
       - TRIAGE_WEBHOOK_SECRET_FILE=/run/secrets/triage_webhook_secret
       - INGEST_TOKEN_FILE=/run/secrets/ingest_token
+      - SIGN_TOKEN_FILE=/run/secrets/sign_token
       - DT_URL=http://dtrack-apiserver:8080
       - DT_API_KEY_FILE=/run/secrets/dtrack_metrics_key
       - S3_ENDPOINT=http://seaweedfs:8333
@@ -803,6 +806,7 @@ services:
     secrets:
       - triage_webhook_secret
       - ingest_token
+      - sign_token
       - dtrack_metrics_key
       - seaweed_s3_config
       - hawkbit_properties

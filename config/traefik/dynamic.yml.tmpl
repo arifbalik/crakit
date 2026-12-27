@@ -192,6 +192,15 @@ http:
       middlewares: ["sec-headers-api", "edge-ratelimit", "edge-bodylimit"]
       service: "triage-bridge"
 
+    # Generic artifact/digest signing API (--profile signing; separate host & Bearer token from ingest)
+    sign:
+      rule: "Host(`sign.${CRA_DOMAIN}`) && (Path(`/v1/sign`) || PathPrefix(`/v1/sign/keys/`))"
+      entryPoints: ["websecure"]
+      tls:
+        options: default
+      middlewares: ["sec-headers-api", "edge-ratelimit", "edge-bodylimit"]
+      service: "triage-bridge"
+
   services:
     oscrat:
       loadBalancer:

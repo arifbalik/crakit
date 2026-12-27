@@ -85,6 +85,7 @@ func RunInit(root string) error {
 		{"grafana-admin.pass", randHex(16), 0o444},
 		{"gitlab-root.pass", randHex(16), 0o400},
 		{"ingest.token", randHex(32), 0o444},
+		{"sign.token", randHex(32), 0o444},
 		{"authelia-jwt.secret", randHex(32), 0o444},
 		{"authelia-session.secret", randHex(32), 0o444},
 		{"authelia-storage.key", randHex(32), 0o444},

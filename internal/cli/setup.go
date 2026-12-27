@@ -1221,13 +1221,19 @@ func RunProductAdd(root string, args []string) error {
 		}
 	}
 
-	fmt.Printf("\nCI release upload snippet (add CRA_INGEST_TOKEN from secrets/ingest.token to CI secrets):\n\n"+
+	fmt.Printf("\nCI release upload snippet (add CRA_INGEST_TOKEN from secrets/ingest.token and optional CRA_SIGN_TOKEN from secrets/sign.token):\n\n"+
+		"# GitHub Actions:\n"+
+		"# - uses: arifbalik/crakit/actions/sign@main\n"+
+		"#   id: sign\n"+
+		"#   with: { url: \"https://sign.%s\", token: \"${{ secrets.CRA_SIGN_TOKEN }}\", key: \"%s\", file: \"artifacts/%s.raucb\" }\n"+
+		"# - uses: arifbalik/crakit/actions/release@main\n"+
+		"#   with: { url: \"https://ingest.%s\", token: \"${{ secrets.CRA_INGEST_TOKEN }}\", product: \"%s\", version: \"${{ github.ref_name }}\", sbom: \"artifacts/%s.cdx.json\", firmware: \"artifacts/%s.raucb\", signature: \"${{ steps.sign.outputs.signature-file }}\" }\n\n"+
 		"curl -sfS -X POST \"https://ingest.%s/v1/release\" \\\n"+
 		"  -H \"Authorization: Bearer ${CRA_INGEST_TOKEN}\" \\\n"+
 		"  -F \"product=%s\" \\\n"+
 		"  -F \"version=${CI_COMMIT_TAG#v}\" \\\n"+
 		"  -F \"sbom=@artifacts/%s.cdx.json\" \\\n"+
-		"  -F \"firmware=@artifacts/%s.raucb\"\n", domain, slug, slug, slug)
+		"  -F \"firmware=@artifacts/%s.raucb\"\n", domain, slug, slug, domain, slug, slug, slug, domain, slug, slug, slug)
 	return nil
 }
 

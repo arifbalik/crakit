@@ -17,8 +17,22 @@ When running with the built-in `--profile local-ca` certificate authority (`step
 subdomains to `/etc/hosts` on your workstation:
 
 ```text
-127.0.0.1 cra.local grafana.cra.local oscrat.cra.local sbom.cra.local sbom-api.cra.local ingest.cra.local auth.cra.local git.cra.local ci.cra.local ci-grpc.cra.local ota.cra.local ota-ui.cra.local ota-ddi.cra.local vpn.cra.local
+127.0.0.1 cra.local grafana.cra.local oscrat.cra.local sbom.cra.local sbom-api.cra.local ingest.cra.local sign.cra.local auth.cra.local git.cra.local ci.cra.local ci-grpc.cra.local ota.cra.local ota-ui.cra.local ota-ddi.cra.local vpn.cra.local
 ```
 
 Import `./secrets/tls/ca.crt` into your OS or browser trust store so HTTPS loads without warnings, then
 open `https://cra.local`.
+
+## Private box behind NAT (Named Cloudflare Tunnel)
+
+When `crakit` runs inside a private LAN (such as an office server or Raspberry Pi) with no public inbound
+ports, run a Named `cloudflared` tunnel on the host targeting `https://127.0.0.1:443`:
+
+- Expose only machine endpoints (`ota-ddi.<domain>`, `ingest.<domain>`, and optionally `sign.<domain>`)
+  directly without Cloudflare Access, relying on per-device hawkBit `TargetToken`, `CRA_INGEST_TOKEN`,
+  and `CRA_SIGN_TOKEN`.
+- Keep admin UIs (`cra`, `grafana`, `ota-ui`, `ota`, `sbom`, `sbom-api`, `oscrat`, `auth`) either off
+  the tunnel (LAN / Headscale VPN only) or gated behind a Cloudflare Access Zero Trust policy in addition
+  to Authelia SSO.
+- Keep all subdomains single-level (`*.<domain>`) so Cloudflare Universal SSL covers them automatically
+  without touching your apex site.

@@ -1,19 +1,27 @@
 # crakit
 
-A self-hosted EU Cyber Resilience Act (CRA) appliance covering CI release ingest, SBOM and CVE triage,
-Article 14 incident deadlines, Annex VII documentation, release evidence archiving, OTA firmware
-rollouts, internal CA/PKI, and live security observability on a hardened Debian 13 host.
+A self-hosted EU Cyber Resilience Act (CRA) appliance covering CI release ingest, generic artifact
+signing, SBOM and CVE triage, Article 14 incident deadlines, Annex VII documentation, release evidence
+archiving, OTA firmware rollouts, internal CA/PKI, and live security observability on a hardened Debian
+13 host (`linux/amd64` and `linux/arm64`).
 
 If you ship embedded firmware or embedded Linux products into the EU, you end up wiring together the same
-handful of services: an SBOM scanner, a CVE triage workflow for Article 14 deadlines, an evidence archive,
-an OTA server, and a dashboard to see what is going on. `crakit` packages those pieces into one hardened
-Docker Compose stack and a single zero-dependency Go binary.
+handful of services: an SBOM scanner, a CVE triage workflow for Article 14 deadlines, a signing service
+that keeps keys off CI runners, an evidence archive, an OTA server, and a dashboard to see what is going
+on. `crakit` packages those pieces into one hardened Docker Compose stack and a single zero-dependency Go
+binary.
 
 ## How it works
 
 You keep using whatever Git host and CI you already have (GitHub Actions, GitLab, or the optional Git/CI
-stack inside `crakit`). When CI cuts a release, it makes one HTTP call to `https://ingest.<domain>/v1/release`
-with the SBOM and firmware image.
+stack inside `crakit`). When CI cuts a release, it calls two clean, separate steps (or drops in the
+included GitHub Actions):
+
+1. Optional generic signing: `POST https://sign.<domain>/v1/sign` signs any uploaded artifact stream or
+   caller-computed digest using a non-exportable key in OpenBao Transit (`--profile signing`), returning
+   the signature and public key metadata without exposing private keys to CI.
+2. Release ingest: `POST https://ingest.<domain>/v1/release` accepts the SBOM, signed firmware or release
+   artifact, and optional detached signature.
 
 From there, `crakit` handles the handoffs internally:
 
@@ -27,21 +35,56 @@ From there, `crakit` handles the handoffs internally:
   sessions with a persistent retry queue, and can optionally send outbound deadline alerts via
   `ALERT_WEBHOOK_URL`.
 - During `/v1/release` ingest, `triage-bridge` streams uploads to temp disk with SHA-256 digests and fans
-  them out to Dependency-Track, SeaweedFS, and hawkBit.
-- SeaweedFS stores release archives on an internal-only S3 network. Append-only or WORM immutability is
-  provided only by off-box Object Lock Restic targets configured via `host/backup.sh`.
+  them out to Dependency-Track, SeaweedFS, and hawkBit (supporting both `os` and `app` distribution set
+  types via `hawkbit_type`).
+- SeaweedFS stores release archives (SBOMs, firmware, and optional detached signatures) on an internal-only
+  S3 network. Append-only or WORM immutability is provided only by off-box Object Lock Restic targets
+  configured via `host/backup.sh`.
 - hawkBit receives the firmware artifact and distribution set so you can roll out updates to devices from
   its web UI.
-- Grafana sits at `https://<domain>` as the home page, showing per-product CVEs, OTA counts, and service
-  health in one place.
+- Grafana sits at `https://<domain>` (or `https://grafana.<domain>`) as the home page, showing per-product
+  CVEs, OTA counts, and service health in one place.
+
+## Drop-in GitHub Actions
+
+This repository ships two reusable composite actions under `actions/sign` and `actions/release` so any
+product workflow can sign and publish releases in a few lines:
+
+```yaml
+- name: Sign release artifact
+  id: sign
+  uses: arifbalik/crakit/actions/sign@main
+  with:
+    url: ${{ vars.CRA_SIGN_URL }}
+    token: ${{ secrets.CRA_SIGN_TOKEN }}
+    key: my-gateway
+    file: artifacts/my-gateway.raucb
+    public-key-out: artifacts/my-gateway.pub.pem
+
+- name: Publish release and SBOM to crakit
+  uses: arifbalik/crakit/actions/release@main
+  with:
+    url: ${{ vars.CRA_INGEST_URL }}
+    token: ${{ secrets.CRA_INGEST_TOKEN }}
+    product: my-gateway
+    version: ${{ github.ref_name }}
+    sbom: artifacts/my-gateway.cdx.json
+    firmware: artifacts/my-gateway.raucb
+    signature: ${{ steps.sign.outputs.signature-file }}
+```
+
+For embedded formats that embed signatures inside a header (such as MCUboot), pass `digest:` to
+`actions/sign` instead of `file:` and assemble the container in your build step. See
+[docs/signing.md](docs/signing.md) for full API and action inputs.
 
 ## Quick start
 
-You need a Debian 13 (Trixie) `linux/amd64` host. On a fresh machine, one
-script installs Docker, Go, and host hardening, builds `crakit`, and starts the stack:
+You need a Debian 13 (Trixie) `linux/amd64` or `linux/arm64` host (including Raspberry Pi 5 for the
+non-GitLab stack). On a fresh machine, one script installs Docker, Go, and host hardening, builds
+`crakit`, and starts the stack:
 
 ```sh
-sudo ./host/bootstrap-host.sh --dev --profiles ota,gitlab,sso
+sudo ./host/bootstrap-host.sh --dev --profiles ota,signing,sso
 ```
 
 If Docker Engine, Docker Compose v2, and Go 1.24+ are already installed, you can run the CLI directly:
@@ -53,11 +96,8 @@ If Docker Engine, Docker Compose v2, and Go 1.24+ are already installed, you can
    git clone https://github.com/arifbalik/crakit.git
    cd crakit
    CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /usr/local/bin/crakit ./cmd/crakit
-   crakit setup --profiles ota,gitlab,sso
+   crakit setup --profiles ota,signing,sso
    ```
-
-   Once the repository is public and tagged, `go install github.com/arifbalik/crakit/cmd/crakit@latest`
-   also works (requires `$GOPATH/bin` on your `PATH`).
 
    `crakit setup` creates `.env` and `./secrets/`, renders the Traefik, Headscale, Authelia, and Grafana
    configs, mints a local TLS certificate if you have not supplied one, starts the stack, rotates
@@ -72,10 +112,10 @@ If Docker Engine, Docker Compose v2, and Go 1.24+ are already installed, you can
    ```
 
    This creates the parent project in Dependency-Track, adds the product in OSCRAT (pass optional
-   `--acronym`, `--type`, and `--category` flags to set OSCRAT required fields), and prints the `curl`
-   command to drop into your CI pipeline.
+   `--acronym`, `--type`, and `--category` flags to set OSCRAT required fields), and prints the CI upload
+   snippet.
 
-3. Configure DNS (or `/etc/hosts` and local CA trust for `cra.local`, see
+3. Configure DNS, wildcard TLS, or a Named Cloudflare Tunnel (see
    [docs/dns-and-tls.md](docs/dns-and-tls.md)), then open `https://<domain>` for the Grafana home hub.
 
 4. Check host health, disk, swap, and rendered configs at any time:
@@ -86,16 +126,17 @@ If Docker Engine, Docker Compose v2, and Go 1.24+ are already installed, you can
 
 ## System requirements
 
-Requires Debian 13 (Trixie), `linux/amd64`.
+Requires Debian 13 (Trixie), `linux/amd64` or `linux/arm64` (`gitlab-ce` is `linux/amd64` only).
 
 | Profile | vCPU | RAM | Swap | Disk (SSD) | Notes |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| `core` only | 4 | 8 GiB | 4 GiB | 40 GiB | Dependency-Track 5.2.3 (`dtrack-db` defaults to `2g`, `4g` for prod) and its NVD mirror use most RAM. |
+| `core` + `ota` + `signing` + `sso` + `observability` + `vpn` | 4 | 8 GiB | 4 GiB | 40 to 60 GiB | Verified on Raspberry Pi 5 (`arm64`, 8 GiB RAM, 64 GB SD/SSD) and x86_64 VMs. |
 | Full stack (`core` + Git/CI + hawkBit) | 4 to 6 | 12 to 16 GiB | 4 to 8 GiB | 60 to 80 GiB | Uses about 7 GiB RAM and 21 GiB disk at idle. |
 | Full stack + in-VM firmware builds | 8 (16 rec) | 16 GiB (32 rec) | 8 GiB | 150 to 200 GiB | Run heavy firmware or Linux CI runners on a separate host. |
 
-For production, keep `crakit` on a 4 to 8 vCPU, 16 GiB RAM, 80 GiB SSD host and run heavy embedded
-firmware or embedded Linux builds on a separate CI runner over your LAN or Headscale VPN.
+For production, keep `crakit` on a dedicated 4 to 8 vCPU, 8 to 16 GiB RAM host and run heavy embedded
+firmware or Linux builds on external CI runners (GitHub Actions, GitLab Runner, or Woodpecker agents over
+Headscale VPN).
 
 ## What runs inside
 
@@ -111,14 +152,15 @@ container). Everything else is opt-in via `--profile`:
 | Prometheus + `crakit-exporter` | internal (`obs_internal`) | Scrapes live metrics from Dependency-Track, hawkBit, triage, and host |
 | OSCRAT (+ `oscrat-db`) | `https://oscrat.<domain>` | CRA technical file (Annex VII), risk workflow, and VEX triage |
 | Dependency-Track (+ `dtrack-db`) | `https://sbom.<domain>`, `https://sbom-api.<domain>` | SBOM ingestion, CVE/KEV/OSV scanning, and policy checks (`5.2.3`, embedded Postgres queues) |
-| SeaweedFS S3 | internal (`archive_internal`) | Internal-only release and SBOM archive |
-| `triage-bridge` (`crakit serve`) | `https://ingest.<domain>/v1/release` | CI release ingest, DT webhooks, Art. 14 drafts, and OSCRAT sync |
+| SeaweedFS S3 | internal (`archive_internal`) | Internal-only release, SBOM, and signature archive |
+| `triage-bridge` (`crakit serve`) | `https://ingest.<domain>/v1/release`, `https://sign.<domain>/v1/sign` | CI release ingest, generic signing proxy, DT webhooks, Art. 14 drafts, and OSCRAT sync |
 
 ### Optional profiles (`COMPOSE_PROFILES=...` in `.env` or `--profiles`)
 
 | Profile | Services | Address | What it adds |
 | :--- | :--- | :--- | :--- |
-| `ota` | hawkBit (+ `hawkbit-db`, `hawkbit-ui`) | `ota-ui`, `ota`, `ota-ddi` | OTA fleet rollouts and device DDI API (`linux/amd64` only) |
+| `ota` | hawkBit (+ `hawkbit-db`, `hawkbit-ui`) | `ota-ui`, `ota`, `ota-ddi` | OTA fleet rollouts and device DDI API (`linux/amd64` and `linux/arm64`) |
+| `signing` | OpenBao (`openbao/openbao:2.7.4`) | internal (`signing_internal`, via `sign.<domain>`) | Generic Transit KMS signing with non-exportable keys and audit logging |
 | `gitea` | Gitea (+ `gitea-db`), Woodpecker Server | `git`, `ci` | Lightweight self-hosted Git and CI server |
 | `gitlab` | GitLab CE, GitLab Runner | `git` | Self-hosted GitLab CE + runner (conflicts with `gitea`; `gitlab-ce` is `linux/amd64` only; mounts `docker.sock`) |
 | `oscrat-worker` | `oscrat-jobrunner` | internal (`oscrat_internal`) | Background `syft`/`grype`/`oscap-report` scanner worker |
@@ -129,8 +171,8 @@ container). Everything else is opt-in via `--profile`:
 | `backup` | Restic | internal (`backup_egress`) | Encrypted off-box backups via `host/backup.sh` |
 
 Subdomains in the table above resolve under `https://<subdomain>.<domain>`. Enable any combination by
-setting `COMPOSE_PROFILES=ota,gitlab` (or `ota,gitea`) in `.env` or passing `--profiles ota,gitlab` to
-`crakit setup` or `host/bootstrap-host.sh`.
+setting `COMPOSE_PROFILES=ota,signing,sso` in `.env` or passing `--profiles` to `crakit setup` or
+`host/bootstrap-host.sh`.
 
 ## Day-to-day commands
 
@@ -146,11 +188,12 @@ crakit vex in.vex out.cdx            # Convert OpenVEX v0.2.0 to CycloneDX 1.5 V
 ## Documentation
 
 - [docs/architecture.md](docs/architecture.md): Network isolation, data flow, and security boundaries.
-- [docs/dns-and-tls.md](docs/dns-and-tls.md): Wildcard DNS, TLS certificates, and local `/etc/hosts` setup.
+- [docs/signing.md](docs/signing.md): Generic OpenBao Transit signing API, key management, and GitHub Actions.
 - [docs/triage.md](docs/triage.md): How `/v1/release` ingest, DT webhooks, and OSCRAT forwarding work.
+- [docs/dns-and-tls.md](docs/dns-and-tls.md): Wildcard DNS, TLS certificates, Cloudflare Tunnels, and lab `/etc/hosts`.
 - [docs/licenses.md](docs/licenses.md): Third-party container and component licenses.
 - [docs/airgap.md](docs/airgap.md) and [docs/provisioning.md](docs/provisioning.md): Offline workflow and
-  device signing notes.
+  device provisioning notes.
 - [SECURITY.md](SECURITY.md) and [CONTRIBUTING.md](CONTRIBUTING.md): Hardening defaults, reporting issues,
   and contributing changes.
 

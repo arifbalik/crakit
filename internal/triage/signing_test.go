@@ -8,39 +8,57 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
-	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
-func newMockOpenBao(t *testing.T, token string, priv *ecdsa.PrivateKey) *httptest.Server {
+func newMockOpenBaoServer(t *testing.T, expectedToken string) (*httptest.Server, *ecdsa.PrivateKey, string) {
 	t.Helper()
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate ecdsa key: %v", err)
+	}
 	spki, err := x509.MarshalPKIXPublicKey(&priv.PublicKey)
 	if err != nil {
-		t.Fatalf("marshal pubkey: %v", err)
+		t.Fatalf("marshal spki: %v", err)
 	}
 	pubPEM := string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: spki}))
+	keyHash := sha256.Sum256(spki)
 
-	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("X-Vault-Token") != token {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Vault-Token") != expectedToken {
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
 		switch {
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/transit/sign/esp32-smart-plug":
+		case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/v1/transit/sign/"):
 			var req struct {
 				Input     string `json:"input"`
 				Prehashed bool   `json:"prehashed"`
 			}
-			_ = json.NewDecoder(r.Body).Decode(&req)
-			digest, _ := base64.StdEncoding.DecodeString(req.Input)
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			raw, err := base64.StdEncoding.DecodeString(req.Input)
+			if err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			digest := raw
+			if !req.Prehashed {
+				sum := sha256.Sum256(raw)
+				digest = sum[:]
+			}
 			sig, err := ecdsa.SignASN1(rand.Reader, priv, digest)
 			if err != nil {
-				w.WriteHeader(500)
+				w.WriteHeader(http.StatusInternalServerError)
 				return
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
@@ -49,9 +67,12 @@ func newMockOpenBao(t *testing.T, token string, priv *ecdsa.PrivateKey) *httptes
 					"key_version": 1,
 				},
 			})
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/transit/keys/esp32-smart-plug":
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/transit/keys/"):
+			keyName := strings.TrimPrefix(r.URL.Path, "/v1/transit/keys/")
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"data": map[string]any{
+					"name":           keyName,
+					"type":           "ecdsa-p256",
 					"latest_version": 1,
 					"keys": map[string]any{
 						"1": map[string]any{"public_key": pubPEM},
@@ -62,127 +83,180 @@ func newMockOpenBao(t *testing.T, token string, priv *ecdsa.PrivateKey) *httptes
 			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
+	t.Cleanup(srv.Close)
+	return srv, priv, hex.EncodeToString(keyHash[:])
 }
 
-func TestReleaseIngestOpenBaoSigningMCUbootAndDetached(t *testing.T) {
-	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+func TestSignJSONDigestAndVerify(t *testing.T) {
+	baoSrv, priv, wantKeyHash := newMockOpenBaoServer(t, "bao-tok")
+	store, err := NewStore(t.TempDir())
 	if err != nil {
-		t.Fatalf("keygen: %v", err)
+		t.Fatal(err)
 	}
-	bao := newMockOpenBao(t, "bao-tok", priv)
-	defer bao.Close()
+	h := NewHandler(Config{
+		WebhookSecret: []byte("wh-secret"),
+		SignToken:     "sign-tok",
+		OpenBaoURL:    baoSrv.URL,
+		OpenBaoToken:  "bao-tok",
+	}, store)
 
-	var uploadedToHawkbit []byte
-	var archivedPaths []string
-	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/rest/v1/softwaremodules":
-			w.WriteHeader(201)
-			_, _ = w.Write([]byte(`[{"id":42}]`))
-		case "/rest/v1/softwaremodules/42/artifacts":
-			mr, err := r.MultipartReader()
-			if err == nil {
-				if p, err := mr.NextPart(); err == nil {
-					var b bytes.Buffer
-					_, _ = b.ReadFrom(p)
-					uploadedToHawkbit = b.Bytes()
-				}
-			}
-			w.WriteHeader(201)
-		case "/rest/v1/distributionsets":
-			w.WriteHeader(201)
-		default:
-			if r.Method == http.MethodPut {
-				archivedPaths = append(archivedPaths, r.URL.Path)
-			}
-			w.WriteHeader(200)
-		}
-	}))
-	defer backend.Close()
-
-	srv := newTestServer(t, Config{
-		IngestToken:     "tok-sign",
-		HawkbitURL:      backend.URL,
-		HawkbitUser:     "admin",
-		HawkbitPassword: "pw",
-		S3Endpoint:      backend.URL,
-		S3AccessKey:     "ak",
-		S3SecretKey:     "sk",
-		OpenBaoURL:      bao.URL,
-		OpenBaoToken:    "bao-tok",
+	payload := []byte("any-firmware-or-artifact-payload")
+	digest := sha256.Sum256(payload)
+	body, _ := json.Marshal(map[string]any{
+		"key":    "demo-product",
+		"digest": hex.EncodeToString(digest[:]),
 	})
-	defer srv.Close()
 
-	postRelease := func(signFormat string, fwBytes []byte) *http.Response {
-		var buf bytes.Buffer
-		mw := multipart.NewWriter(&buf)
-		_ = mw.WriteField("product", "esp32-smart-plug")
-		_ = mw.WriteField("version", "1.2.2")
-		_ = mw.WriteField("hawkbit_type", "app")
-		if signFormat != "" {
-			_ = mw.WriteField("sign_format", signFormat)
-		}
-		fw, _ := mw.CreateFormFile("firmware", "zephyr.bin")
-		_, _ = fw.Write(fwBytes)
-		_ = mw.Close()
-		req, _ := http.NewRequest(http.MethodPost, srv.URL+"/v1/release", bytes.NewReader(buf.Bytes()))
-		req.Header.Set("Content-Type", mw.FormDataContentType())
-		req.Header.Set("Authorization", "Bearer tok-sign")
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatalf("post: %v", err)
-		}
-		return resp
+	req := httptest.NewRequest(http.MethodPost, "/v1/sign", bytes.NewReader(body))
+	req.Header.Set("Authorization", "Bearer sign-tok")
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+	var out struct {
+		Status        string `json:"status"`
+		Backend       string `json:"backend"`
+		Key           string `json:"key"`
+		KeyType       string `json:"key_type"`
+		KeyHashSHA256 string `json:"key_hash_sha256"`
+		Signature     string `json:"signature"`
+		PublicKeyPEM  string `json:"public_key_pem"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if out.Status != "signed" || out.Backend != "openbao-transit" || out.Key != "demo-product" || out.KeyType != "ecdsa-p256" {
+		t.Fatalf("unexpected response: %+v", out)
+	}
+	if out.KeyHashSHA256 != wantKeyHash {
+		t.Fatalf("key_hash_sha256 = %s, want %s", out.KeyHashSHA256, wantKeyHash)
+	}
+	sigBytes, err := base64.StdEncoding.DecodeString(out.Signature)
+	if err != nil {
+		t.Fatalf("decode signature: %v", err)
+	}
+	if !ecdsa.VerifyASN1(&priv.PublicKey, digest[:], sigBytes) {
+		t.Fatal("ECDSA signature failed verification")
+	}
+}
+
+func TestSignMultipartFileStream(t *testing.T) {
+	baoSrv, priv, _ := newMockOpenBaoServer(t, "bao-tok")
+	store, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := NewHandler(Config{
+		WebhookSecret: []byte("wh-secret"),
+		SignToken:     "sign-tok",
+		OpenBaoURL:    baoSrv.URL,
+		OpenBaoToken:  "bao-tok",
+	}, store)
+
+	fileBytes := bytes.Repeat([]byte("A"), 8192)
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	_ = mw.WriteField("key", "gateway-os")
+	fw, _ := mw.CreateFormFile("file", "gateway.raucb")
+	_, _ = fw.Write(fileBytes)
+	_ = mw.Close()
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/sign", &buf)
+	req.Header.Set("Authorization", "Bearer sign-tok")
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+	var out struct {
+		File      string `json:"file"`
+		FileSize  int64  `json:"file_size"`
+		Digest    string `json:"digest"`
+		Signature string `json:"signature"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	wantDigest := sha256.Sum256(fileBytes)
+	if out.File != "gateway.raucb" || out.FileSize != int64(len(fileBytes)) || out.Digest != hex.EncodeToString(wantDigest[:]) {
+		t.Fatalf("unexpected multipart sign metadata: %+v", out)
+	}
+	sigBytes, _ := base64.StdEncoding.DecodeString(out.Signature)
+	if !ecdsa.VerifyASN1(&priv.PublicKey, wantDigest[:], sigBytes) {
+		t.Fatal("multipart file signature failed verification")
+	}
+}
+
+func TestSignGetKeyAndScopedTokens(t *testing.T) {
+	baoSrv, _, wantKeyHash := newMockOpenBaoServer(t, "bao-tok")
+	store, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := NewHandler(Config{
+		WebhookSecret: []byte("wh-secret"),
+		SignTokens: map[string]string{
+			"prod-a": "tok-a",
+			"prod-b": "tok-b",
+		},
+		OpenBaoURL:   baoSrv.URL,
+		OpenBaoToken: "bao-tok",
+	}, store)
+
+	// Authorized key lookup
+	req := httptest.NewRequest(http.MethodGet, "/v1/sign/keys/prod-a", nil)
+	req.Header.Set("Authorization", "Bearer tok-a")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /v1/sign/keys/prod-a status = %d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), wantKeyHash) {
+		t.Fatalf("expected key hash %s in response: %s", wantKeyHash, rec.Body.String())
 	}
 
-	// 1. Invalid sign_format rejected with 400
-	if resp := postRelease("bogus", []byte("FW")); resp.StatusCode != 400 {
-		t.Fatalf("expected 400 for invalid sign_format, got %d", resp.StatusCode)
+	// Cross-key token rejected
+	req2 := httptest.NewRequest(http.MethodGet, "/v1/sign/keys/prod-b", nil)
+	req2.Header.Set("Authorization", "Bearer tok-a")
+	rec2 := httptest.NewRecorder()
+	h.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusUnauthorized {
+		t.Fatalf("cross-key lookup status = %d, want 401", rec2.Code)
 	}
 
-	// 2. MCUboot signing via OpenBao Transit produces verifiable signed binary sent to hawkBit
-	payload := []byte("ESP32-S3-UNSIGNED-FIRMWARE-BYTES")
-	rawBin := append(make([]byte, 32), payload...)
-	resp := postRelease("mcuboot", rawBin)
-	if resp.StatusCode != 201 {
-		t.Fatalf("expected 201 for mcuboot sign, got %d", resp.StatusCode)
+	// Ingest token cannot sign
+	req3 := httptest.NewRequest(http.MethodPost, "/v1/sign", strings.NewReader(`{"key":"prod-a","digest":"`+strings.Repeat("00", 32)+`"}`))
+	req3.Header.Set("Authorization", "Bearer wrong-tok")
+	req3.Header.Set("Content-Type", "application/json")
+	rec3 := httptest.NewRecorder()
+	h.ServeHTTP(rec3, req3)
+	if rec3.Code != http.StatusUnauthorized {
+		t.Fatalf("bad token status = %d, want 401", rec3.Code)
 	}
-	if len(uploadedToHawkbit) <= 32+len(payload) {
-		t.Fatalf("expected signed binary uploaded to hawkBit, got %d bytes", len(uploadedToHawkbit))
-	}
-	if magic := binary.LittleEndian.Uint32(uploadedToHawkbit[:4]); magic != mcubootMagic {
-		t.Fatalf("expected MCUboot magic, got %#x", magic)
-	}
-	// Verify ECDSA signature embedded in TLV
-	tlvOff := 32 + len(payload)
-	wantDigest := sha256.Sum256(uploadedToHawkbit[:tlvOff])
-	pos := tlvOff + 4
-	var gotSig []byte
-	for pos < len(uploadedToHawkbit) {
-		typ := binary.LittleEndian.Uint16(uploadedToHawkbit[pos : pos+2])
-		l := int(binary.LittleEndian.Uint16(uploadedToHawkbit[pos+2 : pos+4]))
-		if typ == mcubootTLVECDSA256 {
-			gotSig = uploadedToHawkbit[pos+4 : pos+4+l]
-		}
-		pos += 4 + l
-	}
-	if !ecdsa.VerifyASN1(&priv.PublicKey, wantDigest[:], gotSig) {
-		t.Fatalf("OpenBao-signed MCUboot ECDSA signature did not verify")
-	}
+}
 
-	// 3. Detached signing archives .sig.json alongside firmware in SeaweedFS
-	archivedPaths = nil
-	respDet := postRelease("detached", []byte("GENERIC-TARBALL"))
-	if respDet.StatusCode != 201 {
-		t.Fatalf("expected 201 for detached sign, got %d", respDet.StatusCode)
+func TestSignFailClosedWhenOpenBaoUnconfigured(t *testing.T) {
+	store, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
 	}
-	foundSig := false
-	for _, p := range archivedPaths {
-		if p == "/cra-evidence/esp32-smart-plug/v1.2.2/zephyr.bin.sig.json" {
-			foundSig = true
-		}
-	}
-	if !foundSig {
-		t.Fatalf("expected detached .sig.json archived to SeaweedFS, got %v", archivedPaths)
+	h := NewHandler(Config{
+		WebhookSecret: []byte("wh-secret"),
+		SignToken:     "sign-tok",
+	}, store)
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/sign", strings.NewReader(`{"key":"demo","digest":"`+strings.Repeat("ab", 32)+`"}`))
+	req.Header.Set("Authorization", "Bearer sign-tok")
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("status = %d, want 502 when OpenBao unconfigured; body=%s", rec.Code, rec.Body.String())
 	}
 }

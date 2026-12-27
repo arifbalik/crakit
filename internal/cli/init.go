@@ -117,7 +117,7 @@ func RunInit(root string) error {
   admin:
     displayname: "CRA Admin"
     email: "admin@cra.local"
-    groups: ["admins", "TENANT_ADMIN"]
+    groups: ["admins", "ROLE_TENANT_ADMIN"]
     # Generate a real Argon2id hash with: docker run --rm authelia/authelia:4.39.28 authelia crypto hash generate argon2
     password: "$argon2id$v=19$m=65536,t=3,p=4$REPLACE_ME_WITH_REAL_HASH"
 `

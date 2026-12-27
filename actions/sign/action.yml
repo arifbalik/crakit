@@ -1,5 +1,5 @@
 name: "crakit sign"
-description: "Sign any artifact file or precomputed digest using crakit's generic OpenBao Transit /v1/sign API."
+description: "Sign a file, multiple files, a folder, or a precomputed digest via crakit's generic OpenBao Transit /v1/sign API."
 
 inputs:
   url:
@@ -12,11 +12,15 @@ inputs:
     description: "OpenBao Transit key name"
     required: true
   file:
-    description: "Path to an artifact file to hash and sign (mutually exclusive with digest)"
+    description: "Path to a single artifact file to hash and sign"
+    required: false
+    default: ""
+  files:
+    description: "Newline- or comma-separated list of files, globs, or folders (recursively walked, skipping *.sig and *.pub.pem)"
     required: false
     default: ""
   digest:
-    description: "Precomputed hex or base64 digest to sign (mutually exclusive with file)"
+    description: "Precomputed hex or base64 digest to sign (mutually exclusive with file/files)"
     required: false
     default: ""
   hash-algorithm:
@@ -32,7 +36,7 @@ inputs:
     required: false
     default: ""
   signature-out:
-    description: "Optional path to write raw decoded signature bytes (defaults to <file>.sig when file is set)"
+    description: "For single file: output .sig path (default <file>.sig). For multiple files/folder: optional output directory mirroring relative paths (default writes <path>.sig beside each file)."
     required: false
     default: ""
   public-key-out:
@@ -46,14 +50,20 @@ inputs:
 
 outputs:
   signature:
-    description: "Base64-encoded signature bytes"
+    description: "Base64-encoded signature bytes (single-item mode)"
     value: ${{ steps.sign.outputs.signature }}
   vault-signature:
-    description: "OpenBao Transit vault:vN:... signature string"
+    description: "OpenBao Transit vault:vN:... signature string (single-item mode)"
     value: ${{ steps.sign.outputs.vault_signature }}
   signature-file:
-    description: "Path to the written signature file (if written)"
+    description: "Path to the written signature file (single-file mode)"
     value: ${{ steps.sign.outputs.signature_file }}
+  signature-files:
+    description: "Newline-separated list of all written .sig files"
+    value: ${{ steps.sign.outputs.signature_files }}
+  count:
+    description: "Number of artifacts or digests signed"
+    value: ${{ steps.sign.outputs.count }}
   public-key-file:
     description: "Path to the written PEM public key file (if requested)"
     value: ${{ steps.sign.outputs.public_key_file }}
@@ -70,7 +80,7 @@ outputs:
     description: "Hex SHA-256 fingerprint of the DER SubjectPublicKeyInfo public key"
     value: ${{ steps.sign.outputs.key_hash }}
   digest:
-    description: "Hex digest signed by the backend"
+    description: "Hex digest signed by the backend (single-item mode)"
     value: ${{ steps.sign.outputs.digest }}
   response-json:
     description: "Full JSON response from /v1/sign"
@@ -79,7 +89,7 @@ outputs:
 runs:
   using: "composite"
   steps:
-    - name: Sign artifact or digest via crakit /v1/sign
+    - name: Sign artifact(s), folder, or digest via crakit /v1/sign
       id: sign
       shell: bash
       env:
@@ -87,6 +97,7 @@ runs:
         CRA_SIGN_TOKEN: ${{ inputs.token }}
         CRA_SIGN_KEY: ${{ inputs.key }}
         CRA_SIGN_FILE: ${{ inputs.file }}
+        CRA_SIGN_FILES: ${{ inputs.files }}
         CRA_SIGN_DIGEST: ${{ inputs.digest }}
         CRA_SIGN_HASH_ALG: ${{ inputs.hash-algorithm }}
         CRA_SIGN_SIG_ALG: ${{ inputs.signature-algorithm }}
@@ -95,101 +106,167 @@ runs:
         CRA_PUBKEY_OUT: ${{ inputs.public-key-out }}
         CRA_CA_CERT: ${{ inputs.ca-cert }}
       run: |
-        set -euo pipefail
-        if [ -n "$CRA_SIGN_FILE" ] && [ -n "$CRA_SIGN_DIGEST" ]; then
-          echo "::error::Specify either 'file' or 'digest', not both."
-          exit 1
-        fi
-        if [ -z "$CRA_SIGN_FILE" ] && [ -z "$CRA_SIGN_DIGEST" ]; then
-          echo "::error::Either 'file' or 'digest' input is required."
-          exit 1
-        fi
+        python3 - << 'PY'
+        import base64, glob, json, os, subprocess, sys
+        from pathlib import Path
 
-        endpoint="${CRA_SIGN_URL%/}"
-        case "$endpoint" in
-          */v1/sign) ;;
-          *) endpoint="${endpoint}/v1/sign" ;;
-        esac
+        url = os.environ["CRA_SIGN_URL"].rstrip("/")
+        endpoint = url if url.endswith("/v1/sign") else f"{url}/v1/sign"
+        token = os.environ["CRA_SIGN_TOKEN"]
+        key = os.environ["CRA_SIGN_KEY"]
+        single_file = os.environ["CRA_SIGN_FILE"].strip()
+        multi_spec = os.environ["CRA_SIGN_FILES"].strip()
+        digest = os.environ["CRA_SIGN_DIGEST"].strip()
+        hash_alg = os.environ["CRA_SIGN_HASH_ALG"].strip()
+        sig_alg = os.environ["CRA_SIGN_SIG_ALG"].strip()
+        marshal_alg = os.environ["CRA_SIGN_MARSHAL_ALG"].strip()
+        sig_out = os.environ["CRA_SIGN_OUT"].strip()
+        pub_out = os.environ["CRA_PUBKEY_OUT"].strip()
+        ca_cert = os.environ["CRA_CA_CERT"].strip()
 
-        curl_args=(-sS -w $'\n%{http_code}' -X POST "$endpoint" -H "Authorization: Bearer ${CRA_SIGN_TOKEN}")
-        if [ -n "$CRA_CA_CERT" ]; then
-          curl_args+=(--cacert "$CRA_CA_CERT")
-        fi
+        modes = sum(1 for x in (single_file, multi_spec, digest) if x)
+        if modes != 1:
+            print("::error::Specify exactly one of 'file', 'files', or 'digest'.", file=sys.stderr)
+            sys.exit(1)
 
-        if [ -n "$CRA_SIGN_FILE" ]; then
-          if [ ! -f "$CRA_SIGN_FILE" ]; then
-            echo "::error::File not found: ${CRA_SIGN_FILE}"
-            exit 1
-          fi
-          curl_args+=(-F "key=${CRA_SIGN_KEY}" -F "file=@${CRA_SIGN_FILE}")
-          [ -n "$CRA_SIGN_HASH_ALG" ] && curl_args+=(-F "hash_algorithm=${CRA_SIGN_HASH_ALG}")
-          [ -n "$CRA_SIGN_SIG_ALG" ] && curl_args+=(-F "signature_algorithm=${CRA_SIGN_SIG_ALG}")
-          [ -n "$CRA_SIGN_MARSHAL_ALG" ] && curl_args+=(-F "marshaling_algorithm=${CRA_SIGN_MARSHAL_ALG}")
-        else
-          payload=$(jq -n \
-            --arg key "$CRA_SIGN_KEY" \
-            --arg digest "$CRA_SIGN_DIGEST" \
-            --arg hash_alg "$CRA_SIGN_HASH_ALG" \
-            --arg sig_alg "$CRA_SIGN_SIG_ALG" \
-            --arg marshal_alg "$CRA_SIGN_MARSHAL_ALG" \
-            '{key: $key, digest: $digest, prehashed: true}
-             + (if $hash_alg != "" then {hash_algorithm: $hash_alg} else {} end)
-             + (if $sig_alg != "" then {signature_algorithm: $sig_alg} else {} end)
-             + (if $marshal_alg != "" then {marshaling_algorithm: $marshal_alg} else {} end)')
-          curl_args+=(-H "Content-Type: application/json" -d "$payload")
-        fi
+        def expand_entries(spec: str) -> list[tuple[Path, str]]:
+            out: list[tuple[Path, str]] = []
+            seen: set[Path] = set()
+            tokens = [t.strip() for line in spec.splitlines() for t in line.split(",") if t.strip()]
+            for tok in tokens:
+                matches = sorted(glob.glob(tok, recursive=True))
+                if not matches:
+                    print(f"::error::Path or glob matched no files: {tok}", file=sys.stderr)
+                    sys.exit(1)
+                for m in matches:
+                    p = Path(m)
+                    if p.is_dir():
+                        for f in sorted(p.rglob("*")):
+                            if not f.is_file():
+                                continue
+                            if f.name.endswith(".sig") or f.name.endswith(".pub.pem"):
+                                continue
+                            res = f.resolve()
+                            if res not in seen:
+                                seen.add(res)
+                                rel = f.relative_to(p).as_posix()
+                                out.append((f, rel))
+                    elif p.is_file():
+                        res = p.resolve()
+                        if res not in seen:
+                            seen.add(res)
+                            out.append((p, p.as_posix().lstrip("./")))
+            if not out:
+                print("::error::No regular files found to sign.", file=sys.stderr)
+                sys.exit(1)
+            return out
 
-        resp=$(curl "${curl_args[@]}")
-        code=$(printf '%s' "$resp" | tail -n1)
-        body=$(printf '%s' "$resp" | sed '$d')
+        curl_cmd = ["curl", "-sS", "-w", "\n%{http_code}", "-X", "POST", endpoint, "-H", f"Authorization: Bearer {token}"]
+        if ca_cert:
+            curl_cmd += ["--cacert", ca_cert]
 
-        if [ "$code" != "200" ]; then
-          echo "::error::crakit /v1/sign failed (HTTP ${code}): ${body}"
-          exit 1
-        fi
+        file_pairs: list[tuple[Path, str]] = []
+        if single_file:
+            p = Path(single_file)
+            if p.is_dir():
+                file_pairs = expand_entries(single_file)
+            elif p.is_file():
+                file_pairs = [(p, p.name)]
+            else:
+                print(f"::error::File not found: {single_file}", file=sys.stderr)
+                sys.exit(1)
+        elif multi_spec:
+            file_pairs = expand_entries(multi_spec)
 
-        sig_b64=$(printf '%s' "$body" | jq -r '.signature // empty')
-        vault_sig=$(printf '%s' "$body" | jq -r '.vault_signature // empty')
-        pub_pem=$(printf '%s' "$body" | jq -r '.public_key_pem // empty')
-        key_type=$(printf '%s' "$body" | jq -r '.key_type // empty')
-        key_ver=$(printf '%s' "$body" | jq -r '.key_version // empty')
-        key_hash=$(printf '%s' "$body" | jq -r '.key_hash_sha256 // empty')
-        digest_hex=$(printf '%s' "$body" | jq -r '.digest // empty')
+        is_batch = bool(multi_spec) or len(file_pairs) > 1
+        if file_pairs:
+            curl_cmd += ["-F", f"key={key}"]
+            if hash_alg:
+                curl_cmd += ["-F", f"hash_algorithm={hash_alg}"]
+            if sig_alg:
+                curl_cmd += ["-F", f"signature_algorithm={sig_alg}"]
+            if marshal_alg:
+                curl_cmd += ["-F", f"marshaling_algorithm={marshal_alg}"]
+            field = "files" if is_batch else "file"
+            for path, rel in file_pairs:
+                curl_cmd += ["-F", f"{field}=@{path};filename={rel}"]
+        else:
+            payload = {"key": key, "digest": digest, "prehashed": True}
+            if hash_alg:
+                payload["hash_algorithm"] = hash_alg
+            if sig_alg:
+                payload["signature_algorithm"] = sig_alg
+            if marshal_alg:
+                payload["marshaling_algorithm"] = marshal_alg
+            curl_cmd += ["-H", "Content-Type: application/json", "-d", json.dumps(payload)]
 
-        if [ -z "$sig_b64" ]; then
-          echo "::error::crakit /v1/sign returned an empty signature."
-          exit 1
-        fi
+        proc = subprocess.run(curl_cmd, capture_output=True, text=True, check=False)
+        if proc.returncode != 0:
+            print(f"::error::curl failed ({proc.returncode}): {proc.stderr}", file=sys.stderr)
+            sys.exit(proc.returncode)
+        body, _, code = proc.stdout.rpartition("\n")
+        if code.strip() != "200":
+            print(f"::error::crakit /v1/sign failed (HTTP {code.strip()}): {body}", file=sys.stderr)
+            sys.exit(1)
 
-        sig_out="$CRA_SIGN_OUT"
-        if [ -z "$sig_out" ] && [ -n "$CRA_SIGN_FILE" ]; then
-          sig_out="${CRA_SIGN_FILE}.sig"
-        fi
-        if [ -n "$sig_out" ]; then
-          mkdir -p "$(dirname "$sig_out")"
-          printf '%s' "$sig_b64" | base64 -d > "$sig_out"
-        fi
+        data = json.loads(body)
+        pub_pem = data.get("public_key_pem", "")
+        if pub_out and pub_pem:
+            Path(pub_out).parent.mkdir(parents=True, exist_ok=True)
+            Path(pub_out).write_text(pub_pem.rstrip("\n") + "\n")
 
-        if [ -n "$CRA_PUBKEY_OUT" ] && [ -n "$pub_pem" ]; then
-          mkdir -p "$(dirname "$CRA_PUBKEY_OUT")"
-          printf '%s\n' "$pub_pem" > "$CRA_PUBKEY_OUT"
-        fi
+        written_sigs: list[str] = []
+        if is_batch:
+            sigs = data.get("signatures", [])
+            if len(sigs) != len(file_pairs):
+                print(f"::error::Expected {len(file_pairs)} signatures, got {len(sigs)}", file=sys.stderr)
+                sys.exit(1)
+            for (orig_path, rel), entry in zip(file_pairs, sigs):
+                target = Path(sig_out) / (rel + ".sig") if sig_out else Path(str(orig_path) + ".sig")
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(base64.b64decode(entry["signature"]))
+                written_sigs.append(target.as_posix())
+            first_sig = sigs[0].get("signature", "") if sigs else ""
+            first_vsig = sigs[0].get("vault_signature", "") if sigs else ""
+            first_ver = str(sigs[0].get("key_version", "")) if sigs else ""
+            first_dig = sigs[0].get("digest", "") if sigs else ""
+            count = len(sigs)
+        else:
+            first_sig = data.get("signature", "")
+            first_vsig = data.get("vault_signature", "")
+            first_ver = str(data.get("key_version", ""))
+            first_dig = data.get("digest", "")
+            count = 1
+            if file_pairs:
+                target = Path(sig_out) if sig_out else Path(str(file_pairs[0][0]) + ".sig")
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(base64.b64decode(first_sig))
+                written_sigs.append(target.as_posix())
+            elif sig_out:
+                target = Path(sig_out)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(base64.b64decode(first_sig))
+                written_sigs.append(target.as_posix())
 
-        {
-          echo "signature=${sig_b64}"
-          echo "vault_signature=${vault_sig}"
-          echo "signature_file=${sig_out}"
-          echo "public_key_file=${CRA_PUBKEY_OUT}"
-          echo "key_type=${key_type}"
-          echo "key_version=${key_ver}"
-          echo "key_hash=${key_hash}"
-          echo "digest=${digest_hex}"
-          echo "response_json<<CRAKIT_EOF"
-          printf '%s\n' "$body"
-          echo "CRAKIT_EOF"
-          echo "public_key_pem<<CRAKIT_EOF"
-          printf '%s\n' "$pub_pem"
-          echo "CRAKIT_EOF"
-        } >> "$GITHUB_OUTPUT"
+        with open(os.environ["GITHUB_OUTPUT"], "a") as fh:
+            fh.write(f"signature={first_sig}\n")
+            fh.write(f"vault_signature={first_vsig}\n")
+            fh.write(f"signature_file={written_sigs[0] if written_sigs else ''}\n")
+            fh.write("signature_files<<CRAKIT_EOF\n")
+            fh.write("\n".join(written_sigs) + ("\n" if written_sigs else ""))
+            fh.write("CRAKIT_EOF\n")
+            fh.write(f"count={count}\n")
+            fh.write(f"public_key_file={pub_out}\n")
+            fh.write(f"key_type={data.get('key_type', '')}\n")
+            fh.write(f"key_version={first_ver}\n")
+            fh.write(f"key_hash={data.get('key_hash_sha256', '')}\n")
+            fh.write(f"digest={first_dig}\n")
+            fh.write("response_json<<CRAKIT_EOF\n")
+            fh.write(body + "\n")
+            fh.write("CRAKIT_EOF\n")
+            fh.write("public_key_pem<<CRAKIT_EOF\n")
+            fh.write(pub_pem.rstrip("\n") + "\n")
+            fh.write("CRAKIT_EOF\n")
 
-        echo "Signed with crakit key=${CRA_SIGN_KEY} v${key_ver} (${key_type}, key_hash=${key_hash})"
+        print(f"Signed {count} item(s) with crakit key={key} ({data.get('key_type', '')}, key_hash={data.get('key_hash_sha256', '')})")
+        PY

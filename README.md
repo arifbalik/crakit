@@ -48,17 +48,17 @@ From there, `crakit` handles the handoffs internally:
 ## Drop-in GitHub Actions
 
 This repository ships two reusable composite actions under `actions/sign` and `actions/release` so any
-product workflow can sign and publish releases in a few lines:
+product workflow can sign and publish single files, multiple files, globs, or entire folders:
 
 ```yaml
-- name: Sign release artifact
+- name: Sign release artifacts (file, glob, or folder)
   id: sign
   uses: arifbalik/crakit/actions/sign@main
   with:
     url: ${{ vars.CRA_SIGN_URL }}
     token: ${{ secrets.CRA_SIGN_TOKEN }}
     key: my-gateway
-    file: artifacts/my-gateway.raucb
+    files: artifacts/
     public-key-out: artifacts/my-gateway.pub.pem
 
 - name: Publish release and SBOM to crakit
@@ -68,9 +68,9 @@ product workflow can sign and publish releases in a few lines:
     token: ${{ secrets.CRA_INGEST_TOKEN }}
     product: my-gateway
     version: ${{ github.ref_name }}
-    sbom: artifacts/my-gateway.cdx.json
+    sbom: sbom/my-gateway.cdx.json
     firmware: artifacts/my-gateway.raucb
-    signature: ${{ steps.sign.outputs.signature-file }}
+    files: artifacts/
 ```
 
 For embedded formats that embed signatures inside a header (such as MCUboot), pass `digest:` to

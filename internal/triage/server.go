@@ -1462,6 +1462,20 @@ func hmacSHA256(key []byte, msg string) []byte {
 	return m.Sum(nil)
 }
 
+func encodeS3ObjectPath(bucket, product, version, relPath string) string {
+	segs := []string{
+		url.PathEscape(bucket),
+		url.PathEscape(product),
+		url.PathEscape("v" + strings.TrimPrefix(version, "v")),
+	}
+	for _, p := range strings.Split(relPath, "/") {
+		if p != "" {
+			segs = append(segs, url.PathEscape(p))
+		}
+	}
+	return "/" + strings.Join(segs, "/")
+}
+
 func uploadSeaweedFSFile(client *http.Client, cfg Config, ep, host, bucket, product, version string, f uploadedFile) string {
 	var body io.Reader = http.NoBody
 	if f.size > 0 {
@@ -1472,7 +1486,7 @@ func uploadSeaweedFSFile(client *http.Client, cfg Config, ep, host, bucket, prod
 		defer fh.Close()
 		body = io.LimitReader(fh, f.size)
 	}
-	objPath := fmt.Sprintf("/%s/%s/v%s/%s", bucket, product, strings.TrimPrefix(version, "v"), f.name)
+	objPath := encodeS3ObjectPath(bucket, product, version, f.name)
 	now := time.Now().UTC()
 	amzDate := now.Format("20060102T150405Z")
 	dateStamp := now.Format("20060102")
@@ -1524,7 +1538,7 @@ func ingestSeaweedFS(cfg Config, product, version string, files []uploadedFile) 
 	return results
 }
 
-func ingestHawkbit(cfg Config, product, version, vendor, hawkbitType string, fw uploadedFile) string {
+func ingestHawkbit(cfg Config, product, version, vendor, hawkbitType string, fws []uploadedFile) string {
 	if cfg.HawkbitURL == "" || cfg.HawkbitUser == "" || cfg.HawkbitPassword == "" {
 		return "skipped_not_configured"
 	}
@@ -1572,22 +1586,28 @@ func ingestHawkbit(cfg Config, product, version, vendor, hawkbitType string, fw 
 	}
 	smID := sms[0].ID
 
-	acode, _, err := postMultipartFile(
-		client,
-		fmt.Sprintf("%s/rest/v1/softwaremodules/%d/artifacts", base, smID),
-		map[string]string{
-			"Authorization": auth,
-			"Accept":        "application/json",
-		},
-		nil,
-		"file",
-		fw,
-	)
-	if err != nil {
-		return "unreachable"
-	}
-	if acode != 200 && acode != 201 {
-		return fmt.Sprintf("artifact_http_%d", acode)
+	for _, fw := range fws {
+		hbFile := fw
+		if strings.Contains(hbFile.name, "/") {
+			hbFile.name = strings.ReplaceAll(hbFile.name, "/", "__")
+		}
+		acode, _, err := postMultipartFile(
+			client,
+			fmt.Sprintf("%s/rest/v1/softwaremodules/%d/artifacts", base, smID),
+			map[string]string{
+				"Authorization": auth,
+				"Accept":        "application/json",
+			},
+			nil,
+			"file",
+			hbFile,
+		)
+		if err != nil {
+			return "unreachable"
+		}
+		if acode != 200 && acode != 201 {
+			return fmt.Sprintf("artifact_http_%d", acode)
+		}
 	}
 
 	dsBody, _ := json.Marshal([]map[string]any{{
@@ -1846,7 +1866,7 @@ func newHandlerWithClient(cfg Config, store *Store, oscrat *OscratClient) http.H
 			}
 
 			field := part.FormName()
-			rawName := part.FileName()
+			rawName := partRawFilename(part)
 			if rawName == "" {
 				val, readErr := io.ReadAll(io.LimitReader(part, maxFormFieldBytes+1))
 				_ = part.Close()
@@ -1864,15 +1884,12 @@ func newHandlerWithClient(cfg Config, store *Store, oscrat *OscratClient) http.H
 				continue
 			}
 
-			safe := filepath.Base(rawName)
-			if safe == "" || safe == "." || safe == ".." {
-				_, drainErr := io.Copy(io.Discard, part)
+			safe, pathErr := sanitizeArtifactPath(rawName)
+			if pathErr != nil {
+				_, _ = io.Copy(io.Discard, part)
 				_ = part.Close()
-				if drainErr != nil {
-					writeMultipartErr(w, drainErr)
-					return
-				}
-				continue
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": pathErr.Error()})
+				return
 			}
 
 			tmp, createErr := os.CreateTemp("", "crakit-ingest-*")
@@ -1932,17 +1949,32 @@ func newHandlerWithClient(cfg Config, store *Store, oscrat *OscratClient) http.H
 			return
 		}
 		results := map[string]any{}
+		var sbomFiles, fwFiles []uploadedFile
 		for _, f := range files {
-			if f.field == "sbom" {
-				results["dtrack"] = ingestDTrack(cfg, product, version, f)
-				break
+			switch f.field {
+			case "sbom":
+				sbomFiles = append(sbomFiles, f)
+			case "firmware":
+				fwFiles = append(fwFiles, f)
 			}
 		}
-		for _, f := range files {
-			if f.field == "firmware" {
-				results["hawkbit"] = ingestHawkbit(cfg, product, version, vendor, hawkbitType, f)
-				break
+		if len(sbomFiles) == 1 {
+			results["dtrack"] = ingestDTrack(cfg, product, version, sbomFiles[0])
+		} else if len(sbomFiles) > 1 {
+			dtMap := make(map[string]string, len(sbomFiles))
+			overall := "http_200"
+			for _, sf := range sbomFiles {
+				st := ingestDTrack(cfg, product, version, sf)
+				dtMap[sf.name] = st
+				if !strings.HasPrefix(st, "http_20") && overall == "http_200" {
+					overall = st
+				}
 			}
+			results["dtrack"] = overall
+			results["dtrack_files"] = dtMap
+		}
+		if len(fwFiles) > 0 {
+			results["hawkbit"] = ingestHawkbit(cfg, product, version, vendor, hawkbitType, fwFiles)
 		}
 		results["seaweedfs"] = ingestSeaweedFS(cfg, product, version, files)
 		hashes := make(map[string]string, len(files))

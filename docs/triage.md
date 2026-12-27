@@ -70,12 +70,14 @@ is missing:
 - `POST /v1/release` is routed through Traefik at `https://ingest.<domain>/v1/release` (100 MiB limit;
   returns HTTP `413` when exceeded). It requires `Authorization: Bearer <token>` (global or per-product
   via `INGEST_TOKENS_FILE`), accepts multipart fields `product`, `version`, optional `vendor`, optional
-  `hawkbit_type` (`os` default, or `app` for Zephyr/application `bApp` updates), plus files `sbom`,
-  `firmware`, and any extra release artifacts (such as detached `signature` files), streams uploads to
-  `/tmp` rather than buffering in RAM, and returns `sha256` digests for all archived artifacts.
+  `hawkbit_type` (`os` default, or `app` for Zephyr/application `bApp` updates), plus single or multiple
+  `sbom`, `firmware`, `signature`, and `artifact` files (preserving relative folder paths such as
+  `boot/u-boot.bin` while rejecting `..` traversal), streams uploads to `/tmp` rather than buffering in
+  RAM, and returns `sha256` digests for all archived artifacts.
 - `POST /v1/sign` and `GET /v1/sign/keys/<key>` are routed separately through Traefik at
-  `https://sign.<domain>/v1/sign` and require `Authorization: Bearer <sign_token>`. See
-  [signing.md](signing.md) and the reusable GitHub Actions in `actions/sign` and `actions/release`.
+  `https://sign.<domain>/v1/sign` and require `Authorization: Bearer <sign_token>`. Both single-item and
+  multi-file/folder batch signing are supported. See [signing.md](signing.md) and the reusable GitHub
+  Actions in `actions/sign` and `actions/release`.
 
 ## Setup and product onboarding
 

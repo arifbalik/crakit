@@ -12,6 +12,8 @@ import (
 	"fmt"
 	"hash"
 	"io"
+	"mime"
+	"mime/multipart"
 	"net/http"
 	"net/url"
 	"os"
@@ -20,7 +22,10 @@ import (
 	"time"
 )
 
-const maxSignJSONBytes = 4 << 20 // 4 MiB for JSON sign requests
+const (
+	maxSignJSONBytes  = 4 << 20 // 4 MiB for JSON sign requests
+	maxBatchSignItems = 500     // cap per-request batch items to prevent abuse
+)
 
 type openBaoKeyInfo struct {
 	Key           string `json:"key"`
@@ -36,14 +41,31 @@ type openBaoSignResponse struct {
 	KeyVersion int
 }
 
+type signBatchItem struct {
+	Name      string `json:"name,omitempty"`
+	Digest    string `json:"digest,omitempty"`
+	Input     string `json:"input,omitempty"`
+	Prehashed *bool  `json:"prehashed,omitempty"`
+}
+
 type signJSONRequest struct {
-	Key                 string `json:"key"`
-	Digest              string `json:"digest,omitempty"`
-	Input               string `json:"input,omitempty"`
-	Prehashed           *bool  `json:"prehashed,omitempty"`
-	HashAlgorithm       string `json:"hash_algorithm,omitempty"`
-	SignatureAlgorithm  string `json:"signature_algorithm,omitempty"`
-	MarshalingAlgorithm string `json:"marshaling_algorithm,omitempty"`
+	Key                 string          `json:"key"`
+	Digest              string          `json:"digest,omitempty"`
+	Input               string          `json:"input,omitempty"`
+	Prehashed           *bool           `json:"prehashed,omitempty"`
+	Items               []signBatchItem `json:"items,omitempty"`
+	HashAlgorithm       string          `json:"hash_algorithm,omitempty"`
+	SignatureAlgorithm  string          `json:"signature_algorithm,omitempty"`
+	MarshalingAlgorithm string          `json:"marshaling_algorithm,omitempty"`
+}
+
+type signWorkItem struct {
+	Name      string
+	FileSize  int64
+	HasSize   bool
+	InputB64  string
+	DigestHex string
+	Prehashed bool
 }
 
 var (
@@ -65,6 +87,50 @@ var (
 		"jws":  true,
 	}
 )
+
+// partRawFilename extracts the un-flattened filename parameter from Content-Disposition
+// because Go's multipart.Part.FileName() strips directory components via filepath.Base.
+func partRawFilename(part *multipart.Part) string {
+	if cd := part.Header.Get("Content-Disposition"); cd != "" {
+		if _, params, err := mime.ParseMediaType(cd); err == nil && params["filename"] != "" {
+			return params["filename"]
+		}
+	}
+	return part.FileName()
+}
+
+// sanitizeArtifactPath validates and normalizes a relative file or folder path
+// (e.g. "boot/u-boot.bin"). Rejects path traversal (".."), control chars, and empty paths.
+func sanitizeArtifactPath(raw string) (string, error) {
+	s := strings.ReplaceAll(strings.TrimSpace(raw), "\\", "/")
+	s = strings.TrimLeft(s, "/")
+	if s == "" {
+		return "", errors.New("empty artifact path")
+	}
+	if strings.ContainsRune(s, 0) {
+		return "", errors.New("invalid NUL byte in artifact path")
+	}
+	parts := strings.Split(s, "/")
+	clean := make([]string, 0, len(parts))
+	for _, seg := range parts {
+		if seg == "" || seg == "." {
+			continue
+		}
+		if seg == ".." {
+			return "", fmt.Errorf("path traversal not allowed in %q", raw)
+		}
+		for _, r := range seg {
+			if r < 0x20 || r == 0x7f {
+				return "", fmt.Errorf("control character in artifact path %q", raw)
+			}
+		}
+		clean = append(clean, seg)
+	}
+	if len(clean) == 0 {
+		return "", errors.New("empty artifact path")
+	}
+	return strings.Join(clean, "/"), nil
+}
 
 func loadSignTokensFile(path string) (map[string]string, error) {
 	raw, err := os.ReadFile(path)
@@ -304,6 +370,59 @@ func extractBearer(r *http.Request) string {
 	return strings.TrimSpace(strings.TrimPrefix(auth, "Bearer "))
 }
 
+func parseJSONSignItem(item signBatchItem, hashAlg string) (signWorkItem, error) {
+	if item.Digest != "" && item.Input != "" {
+		return signWorkItem{}, errors.New("specify either digest or input, not both")
+	}
+	var name string
+	if strings.TrimSpace(item.Name) != "" {
+		clean, err := sanitizeArtifactPath(item.Name)
+		if err != nil {
+			return signWorkItem{}, err
+		}
+		name = clean
+	}
+	switch {
+	case item.Digest != "":
+		d, err := decodeDigestInput(item.Digest)
+		if err != nil {
+			return signWorkItem{}, err
+		}
+		pre := true
+		if item.Prehashed != nil {
+			pre = *item.Prehashed
+		}
+		return signWorkItem{
+			Name:      name,
+			InputB64:  base64.StdEncoding.EncodeToString(d),
+			DigestHex: hex.EncodeToString(d),
+			Prehashed: pre,
+		}, nil
+	case item.Input != "":
+		decoded, err := base64.StdEncoding.DecodeString(strings.TrimSpace(item.Input))
+		if err != nil || len(decoded) == 0 {
+			return signWorkItem{}, errors.New("input must be non-empty base64")
+		}
+		pre := false
+		if item.Prehashed != nil {
+			pre = *item.Prehashed
+		}
+		digestHex := ""
+		if !pre && (hashAlg == "" || hashAlg == "sha2-256") {
+			sum := sha256.Sum256(decoded)
+			digestHex = hex.EncodeToString(sum[:])
+		}
+		return signWorkItem{
+			Name:      name,
+			InputB64:  base64.StdEncoding.EncodeToString(decoded),
+			DigestHex: digestHex,
+			Prehashed: pre,
+		}, nil
+	default:
+		return signWorkItem{}, errors.New("digest or input is required")
+	}
+}
+
 func registerSigningRoutes(mux *http.ServeMux, cfg Config, maxIngest int64) {
 	mux.HandleFunc("/v1/sign/keys/", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
@@ -363,14 +482,11 @@ func registerSigningRoutes(mux *http.ServeMux, cfg Config, maxIngest int64) {
 
 		var (
 			keyName    string
-			inputB64   string
-			digestHex  string
-			prehashed  bool
 			hashAlg    string
 			sigAlg     string
 			marshalAlg string
-			fileName   string
-			fileSize   int64
+			items      []signWorkItem
+			forceBatch bool
 		)
 
 		ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type")))
@@ -386,8 +502,6 @@ func registerSigningRoutes(mux *http.ServeMux, cfg Config, maxIngest int64) {
 				return
 			}
 			fields := map[string]string{}
-			var fileDigest []byte
-			var gotFile bool
 			for {
 				part, err := mr.NextPart()
 				if err == io.EOF {
@@ -398,7 +512,7 @@ func registerSigningRoutes(mux *http.ServeMux, cfg Config, maxIngest int64) {
 					return
 				}
 				field := part.FormName()
-				rawName := part.FileName()
+				rawName := partRawFilename(part)
 				if rawName == "" {
 					val, readErr := io.ReadAll(io.LimitReader(part, maxFormFieldBytes+1))
 					_ = part.Close()
@@ -415,10 +529,21 @@ func registerSigningRoutes(mux *http.ServeMux, cfg Config, maxIngest int64) {
 					}
 					continue
 				}
-				if field != "file" || gotFile {
+				if field != "file" && field != "files" {
 					_, _ = io.Copy(io.Discard, part)
 					_ = part.Close()
 					continue
+				}
+				if len(items) >= maxBatchSignItems {
+					_ = part.Close()
+					writeJSON(w, http.StatusBadRequest, map[string]string{"error": "too many files in one sign request"})
+					return
+				}
+				cleanName, perr := sanitizeArtifactPath(rawName)
+				if perr != nil {
+					_ = part.Close()
+					writeJSON(w, http.StatusBadRequest, map[string]string{"error": perr.Error()})
+					return
 				}
 				hasher, resolvedAlg, herr := newHasherForAlg(fields["hash_algorithm"])
 				if herr != nil {
@@ -432,35 +557,43 @@ func registerSigningRoutes(mux *http.ServeMux, cfg Config, maxIngest int64) {
 					writeMultipartErr(w, copyErr)
 					return
 				}
-				fileName = rawName
-				fileSize = n
-				fileDigest = hasher.Sum(nil)
+				fileDigest := hasher.Sum(nil)
 				hashAlg = resolvedAlg
-				gotFile = true
+				if field == "files" {
+					forceBatch = true
+				}
+				items = append(items, signWorkItem{
+					Name:      cleanName,
+					FileSize:  n,
+					HasSize:   true,
+					InputB64:  base64.StdEncoding.EncodeToString(fileDigest),
+					DigestHex: hex.EncodeToString(fileDigest),
+					Prehashed: true,
+				})
 			}
 			keyName = fields["key"]
 			sigAlg = fields["signature_algorithm"]
 			marshalAlg = fields["marshaling_algorithm"]
-			if gotFile {
-				digestHex = hex.EncodeToString(fileDigest)
-				inputB64 = base64.StdEncoding.EncodeToString(fileDigest)
-				prehashed = true
-			} else if fields["digest"] != "" {
-				d, derr := decodeDigestInput(fields["digest"])
-				if derr != nil {
-					writeJSON(w, http.StatusBadRequest, map[string]string{"error": derr.Error()})
+			if len(items) == 0 {
+				if fields["digest"] != "" {
+					d, derr := decodeDigestInput(fields["digest"])
+					if derr != nil {
+						writeJSON(w, http.StatusBadRequest, map[string]string{"error": derr.Error()})
+						return
+					}
+					hashAlg = fields["hash_algorithm"]
+					if hashAlg == "" {
+						hashAlg = "sha2-256"
+					}
+					items = append(items, signWorkItem{
+						InputB64:  base64.StdEncoding.EncodeToString(d),
+						DigestHex: hex.EncodeToString(d),
+						Prehashed: true,
+					})
+				} else {
+					writeJSON(w, http.StatusBadRequest, map[string]string{"error": "file, files, or digest is required"})
 					return
 				}
-				digestHex = hex.EncodeToString(d)
-				inputB64 = base64.StdEncoding.EncodeToString(d)
-				prehashed = true
-				hashAlg = fields["hash_algorithm"]
-				if hashAlg == "" {
-					hashAlg = "sha2-256"
-				}
-			} else {
-				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "file or digest is required"})
-				return
 			}
 		} else {
 			if r.ContentLength > maxSignJSONBytes {
@@ -485,49 +618,41 @@ func registerSigningRoutes(mux *http.ServeMux, cfg Config, maxIngest int64) {
 			}
 			keyName = strings.TrimSpace(req.Key)
 			hashAlg = strings.TrimSpace(req.HashAlgorithm)
+			if hashAlg == "" {
+				hashAlg = "sha2-256"
+			}
 			sigAlg = strings.TrimSpace(req.SignatureAlgorithm)
 			marshalAlg = strings.TrimSpace(req.MarshalingAlgorithm)
-			if req.Digest != "" && req.Input != "" {
-				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "specify either digest or input, not both"})
-				return
-			}
-			switch {
-			case req.Digest != "":
-				d, derr := decodeDigestInput(req.Digest)
-				if derr != nil {
-					writeJSON(w, http.StatusBadRequest, map[string]string{"error": derr.Error()})
+
+			if len(req.Items) > 0 {
+				if req.Digest != "" || req.Input != "" {
+					writeJSON(w, http.StatusBadRequest, map[string]string{"error": "specify either items or single digest/input, not both"})
 					return
 				}
-				digestHex = hex.EncodeToString(d)
-				inputB64 = base64.StdEncoding.EncodeToString(d)
-				prehashed = true
-				if req.Prehashed != nil {
-					prehashed = *req.Prehashed
-				}
-				if hashAlg == "" {
-					hashAlg = "sha2-256"
-				}
-			case req.Input != "":
-				decoded, derr := base64.StdEncoding.DecodeString(strings.TrimSpace(req.Input))
-				if derr != nil || len(decoded) == 0 {
-					writeJSON(w, http.StatusBadRequest, map[string]string{"error": "input must be non-empty base64"})
+				if len(req.Items) > maxBatchSignItems {
+					writeJSON(w, http.StatusBadRequest, map[string]string{"error": "too many items in one sign request"})
 					return
 				}
-				inputB64 = base64.StdEncoding.EncodeToString(decoded)
-				prehashed = false
-				if req.Prehashed != nil {
-					prehashed = *req.Prehashed
+				forceBatch = true
+				for _, bi := range req.Items {
+					wi, werr := parseJSONSignItem(bi, hashAlg)
+					if werr != nil {
+						writeJSON(w, http.StatusBadRequest, map[string]string{"error": werr.Error()})
+						return
+					}
+					items = append(items, wi)
 				}
-				if hashAlg == "" {
-					hashAlg = "sha2-256"
+			} else {
+				wi, werr := parseJSONSignItem(signBatchItem{
+					Digest:    req.Digest,
+					Input:     req.Input,
+					Prehashed: req.Prehashed,
+				}, hashAlg)
+				if werr != nil {
+					writeJSON(w, http.StatusBadRequest, map[string]string{"error": werr.Error()})
+					return
 				}
-				if !prehashed && hashAlg == "sha2-256" {
-					sum := sha256.Sum256(decoded)
-					digestHex = hex.EncodeToString(sum[:])
-				}
-			default:
-				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "digest or input is required"})
-				return
+				items = append(items, wi)
 			}
 		}
 
@@ -552,36 +677,78 @@ func registerSigningRoutes(mux *http.ServeMux, cfg Config, maxIngest int64) {
 			return
 		}
 
-		sigRes, err := openBaoSign(cfg, keyName, inputB64, prehashed, hashAlg, sigAlg, marshalAlg)
-		if err != nil {
-			writeJSON(w, http.StatusBadGateway, map[string]string{
-				"error":  "signing_failed",
-				"detail": err.Error(),
-			})
+		results := make([]openBaoSignResponse, 0, len(items))
+		for _, it := range items {
+			sigRes, err := openBaoSign(cfg, keyName, it.InputB64, it.Prehashed, hashAlg, sigAlg, marshalAlg)
+			if err != nil {
+				writeJSON(w, http.StatusBadGateway, map[string]string{
+					"error":  "signing_failed",
+					"detail": err.Error(),
+				})
+				return
+			}
+			results = append(results, sigRes)
+		}
+		keyInfo, _ := openBaoReadKey(cfg, keyName, results[0].KeyVersion)
+
+		if len(items) == 1 && !forceBatch {
+			it := items[0]
+			sigRes := results[0]
+			resp := map[string]any{
+				"status":          "signed",
+				"backend":         "openbao-transit",
+				"key":             keyName,
+				"key_version":     sigRes.KeyVersion,
+				"key_type":        keyInfo.KeyType,
+				"key_hash_sha256": keyInfo.KeyHashSHA256,
+				"hash_algorithm":  hashAlg,
+				"prehashed":       it.Prehashed,
+				"signature":       sigRes.SigBase64,
+				"vault_signature": sigRes.VaultSig,
+				"public_key_pem":  keyInfo.PublicKeyPEM,
+			}
+			if it.DigestHex != "" {
+				resp["digest"] = it.DigestHex
+			}
+			if it.Name != "" {
+				resp["file"] = it.Name
+			}
+			if it.HasSize {
+				resp["file_size"] = it.FileSize
+			}
+			writeJSON(w, http.StatusOK, resp)
 			return
 		}
-		keyInfo, _ := openBaoReadKey(cfg, keyName, sigRes.KeyVersion)
 
-		resp := map[string]any{
+		sigs := make([]map[string]any, 0, len(items))
+		for i, it := range items {
+			entry := map[string]any{
+				"key_version":     results[i].KeyVersion,
+				"prehashed":       it.Prehashed,
+				"signature":       results[i].SigBase64,
+				"vault_signature": results[i].VaultSig,
+			}
+			if it.Name != "" {
+				entry["name"] = it.Name
+			}
+			if it.DigestHex != "" {
+				entry["digest"] = it.DigestHex
+			}
+			if it.HasSize {
+				entry["file_size"] = it.FileSize
+			}
+			sigs = append(sigs, entry)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
 			"status":          "signed",
 			"backend":         "openbao-transit",
 			"key":             keyName,
-			"key_version":     sigRes.KeyVersion,
 			"key_type":        keyInfo.KeyType,
 			"key_hash_sha256": keyInfo.KeyHashSHA256,
 			"hash_algorithm":  hashAlg,
-			"prehashed":       prehashed,
-			"signature":       sigRes.SigBase64,
-			"vault_signature": sigRes.VaultSig,
 			"public_key_pem":  keyInfo.PublicKeyPEM,
-		}
-		if digestHex != "" {
-			resp["digest"] = digestHex
-		}
-		if fileName != "" {
-			resp["file"] = fileName
-			resp["file_size"] = fileSize
-		}
-		writeJSON(w, http.StatusOK, resp)
+			"count":           len(sigs),
+			"signatures":      sigs,
+		})
 	})
 }

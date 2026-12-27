@@ -88,27 +88,43 @@ Signing and release ingestion are intentionally separate endpoints with separate
 Accepts either `multipart/form-data` (streaming file hash) or `application/json` (precomputed digest or
 base64 payload).
 
-#### Multipart file signing (detached signature for any binary or archive)
+#### Multipart file, multi-file, and folder signing
 
 ```sh
+# Single artifact:
 curl -sfS -X POST "https://sign.<domain>/v1/sign" \
   -H "Authorization: Bearer ${CRA_SIGN_TOKEN}" \
   -F "key=my-gateway" \
   -F "hash_algorithm=sha2-256" \
   -F "file=@artifacts/my-gateway.raucb"
+
+# Multiple files (relative folder paths are preserved, path traversal rejected):
+curl -sfS -X POST "https://sign.<domain>/v1/sign" \
+  -H "Authorization: Bearer ${CRA_SIGN_TOKEN}" \
+  -F "key=my-gateway" \
+  -F "files=@dist/boot/u-boot.bin;filename=boot/u-boot.bin" \
+  -F "files=@dist/rootfs/os.squashfs;filename=rootfs/os.squashfs"
 ```
 
 Supported `hash_algorithm` values for streamed files: `sha2-256` (default), `sha2-384`, `sha2-512`.
 Optional fields: `signature_algorithm` (`pss`, `pkcs1v15` for RSA) and `marshaling_algorithm` (`asn1`
-default, `jws`).
+default, `jws`). When multiple `files` parts or JSON `items` are sent, `/v1/sign` returns `count` and a
+`signatures` array containing each item's `name`, `digest`, `signature`, and `vault_signature` alongside
+the shared `public_key_pem` and `key_hash_sha256`.
 
-#### JSON digest or payload signing (for MCUboot, custom headers, or Sigstore)
+#### JSON single or batch digest signing (for MCUboot, custom headers, or Sigstore)
 
 ```sh
 curl -sfS -X POST "https://sign.<domain>/v1/sign" \
   -H "Authorization: Bearer ${CRA_SIGN_TOKEN}" \
   -H "Content-Type: application/json" \
   -d '{"key":"my-gateway","digest":"<64-hex-sha256>","hash_algorithm":"sha2-256"}'
+
+# Batch JSON:
+curl -sfS -X POST "https://sign.<domain>/v1/sign" \
+  -H "Authorization: Bearer ${CRA_SIGN_TOKEN}" \
+  -H "Content-Type: application/json" \
+  -d '{"key":"my-gateway","items":[{"name":"boot/a.bin","digest":"<hex>"},{"name":"app/b.bin","digest":"<hex>"}]}'
 ```
 
 Supply either `digest` (32-, 48-, or 64-byte hex or base64, defaults to `prehashed: true`) or `input`
@@ -143,26 +159,27 @@ for verification or factory provisioning without granting OpenBao access.
 Use the reusable composite actions in `actions/sign` and `actions/release` as separate workflow steps:
 
 ```yaml
-- name: Sign release artifact
+# Sign and publish an entire release folder (or multiple files/globs):
+- name: Sign release folder
   id: sign
   uses: arifbalik/crakit/actions/sign@main
   with:
     url: ${{ vars.CRA_SIGN_URL }}
     token: ${{ secrets.CRA_SIGN_TOKEN }}
     key: my-gateway
-    file: artifacts/my-gateway.raucb
-    public-key-out: artifacts/my-gateway.pub.pem
+    files: dist/
+    public-key-out: dist/release.pub.pem
 
-- name: Publish release and SBOM to crakit
+- name: Publish release folder and SBOM to crakit
   uses: arifbalik/crakit/actions/release@main
   with:
     url: ${{ vars.CRA_INGEST_URL }}
     token: ${{ secrets.CRA_INGEST_TOKEN }}
     product: my-gateway
     version: ${{ github.ref_name }}
-    sbom: artifacts/my-gateway.cdx.json
-    firmware: artifacts/my-gateway.raucb
-    signature: ${{ steps.sign.outputs.signature-file }}
+    sbom: spdx/my-gateway.cdx.json
+    firmware: dist/my-gateway.raucb
+    files: dist/
 ```
 
 For embedded bootloaders that embed the signature inside an image header (such as MCUboot), compute the

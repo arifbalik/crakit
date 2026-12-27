@@ -260,3 +260,185 @@ func TestSignFailClosedWhenOpenBaoUnconfigured(t *testing.T) {
 		t.Fatalf("status = %d, want 502 when OpenBao unconfigured; body=%s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestSignMultipleFilesWithFoldersAndTraversalRejection(t *testing.T) {
+	baoSrv, priv, _ := newMockOpenBaoServer(t, "bao-tok")
+	store, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := NewHandler(Config{
+		WebhookSecret: []byte("wh-secret"),
+		SignToken:     "sign-tok",
+		OpenBaoURL:    baoSrv.URL,
+		OpenBaoToken:  "bao-tok",
+	}, store)
+
+	// Multi-file upload preserving nested folder relative paths
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	_ = mw.WriteField("key", "release-bundle")
+	f1, _ := mw.CreateFormFile("files", "boot/u-boot.bin")
+	_, _ = f1.Write([]byte("uboot-bytes"))
+	f2, _ := mw.CreateFormFile("files", "rootfs/system.ext4")
+	_, _ = f2.Write([]byte("rootfs-bytes"))
+	_ = mw.Close()
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/sign", &buf)
+	req.Header.Set("Authorization", "Bearer sign-tok")
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("batch multipart sign status = %d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+	var out struct {
+		Count      int `json:"count"`
+		Signatures []struct {
+			Name      string `json:"name"`
+			Digest    string `json:"digest"`
+			Signature string `json:"signature"`
+		} `json:"signatures"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Count != 2 || len(out.Signatures) != 2 {
+		t.Fatalf("want 2 signatures, got %+v", out)
+	}
+	if out.Signatures[0].Name != "boot/u-boot.bin" || out.Signatures[1].Name != "rootfs/system.ext4" {
+		t.Fatalf("folder paths not preserved: %+v", out.Signatures)
+	}
+	for i, raw := range [][]byte{[]byte("uboot-bytes"), []byte("rootfs-bytes")} {
+		sum := sha256.Sum256(raw)
+		sig, _ := base64.StdEncoding.DecodeString(out.Signatures[i].Signature)
+		if !ecdsa.VerifyASN1(&priv.PublicKey, sum[:], sig) {
+			t.Fatalf("signature %d failed verification", i)
+		}
+	}
+
+	// Path traversal rejected
+	var bad bytes.Buffer
+	bmw := multipart.NewWriter(&bad)
+	_ = bmw.WriteField("key", "release-bundle")
+	bf, _ := bmw.CreateFormFile("files", "../etc/passwd")
+	_, _ = bf.Write([]byte("bad"))
+	_ = bmw.Close()
+	breq := httptest.NewRequest(http.MethodPost, "/v1/sign", &bad)
+	breq.Header.Set("Authorization", "Bearer sign-tok")
+	breq.Header.Set("Content-Type", bmw.FormDataContentType())
+	brec := httptest.NewRecorder()
+	h.ServeHTTP(brec, breq)
+	if brec.Code != http.StatusBadRequest {
+		t.Fatalf("traversal status = %d, want 400; body=%s", brec.Code, brec.Body.String())
+	}
+}
+
+func TestSignJSONBatchItems(t *testing.T) {
+	baoSrv, priv, _ := newMockOpenBaoServer(t, "bao-tok")
+	store, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := NewHandler(Config{
+		WebhookSecret: []byte("wh-secret"),
+		SignToken:     "sign-tok",
+		OpenBaoURL:    baoSrv.URL,
+		OpenBaoToken:  "bao-tok",
+	}, store)
+
+	d1 := sha256.Sum256([]byte("part-1"))
+	d2 := sha256.Sum256([]byte("part-2"))
+	body, _ := json.Marshal(map[string]any{
+		"key": "bundle",
+		"items": []map[string]any{
+			{"name": "images/a.bin", "digest": hex.EncodeToString(d1[:])},
+			{"name": "images/b.bin", "digest": hex.EncodeToString(d2[:])},
+		},
+	})
+	req := httptest.NewRequest(http.MethodPost, "/v1/sign", bytes.NewReader(body))
+	req.Header.Set("Authorization", "Bearer sign-tok")
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("batch json status = %d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+	var out struct {
+		Count      int `json:"count"`
+		Signatures []struct {
+			Name      string `json:"name"`
+			Signature string `json:"signature"`
+		} `json:"signatures"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &out)
+	if out.Count != 2 || out.Signatures[0].Name != "images/a.bin" || out.Signatures[1].Name != "images/b.bin" {
+		t.Fatalf("unexpected batch json output: %+v", out)
+	}
+	sig1, _ := base64.StdEncoding.DecodeString(out.Signatures[0].Signature)
+	if !ecdsa.VerifyASN1(&priv.PublicKey, d1[:], sig1) {
+		t.Fatal("batch json item 0 failed verification")
+	}
+}
+
+func TestReleaseMultiFileAndFolderPreservation(t *testing.T) {
+	var s3Paths []string
+	s3Srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut {
+			s3Paths = append(s3Paths, r.URL.Path)
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	t.Cleanup(s3Srv.Close)
+
+	store, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := NewHandler(Config{
+		WebhookSecret: []byte("wh-secret"),
+		IngestToken:   "ing-tok",
+		S3Endpoint:    s3Srv.URL,
+		S3AccessKey:   "ak",
+		S3SecretKey:   "sk",
+		S3Bucket:      "cra-evidence",
+	}, store)
+
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	_ = mw.WriteField("product", "gateway")
+	_ = mw.WriteField("version", "2.0.0")
+	p1, _ := mw.CreateFormFile("artifact", "boot/u-boot.bin")
+	_, _ = p1.Write([]byte("uboot"))
+	p2, _ := mw.CreateFormFile("artifact", "boot/u-boot.bin.sig")
+	_, _ = p2.Write([]byte("sig1"))
+	p3, _ := mw.CreateFormFile("artifact", "rootfs/os.squashfs")
+	_, _ = p3.Write([]byte("rootfs"))
+	_ = mw.Close()
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/release", &buf)
+	req.Header.Set("Authorization", "Bearer ing-tok")
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("status = %d, want 201; body=%s", rec.Code, rec.Body.String())
+	}
+	want := []string{
+		"/cra-evidence/gateway/v2.0.0/boot/u-boot.bin",
+		"/cra-evidence/gateway/v2.0.0/boot/u-boot.bin.sig",
+		"/cra-evidence/gateway/v2.0.0/rootfs/os.squashfs",
+	}
+	if len(s3Paths) != len(want) {
+		t.Fatalf("s3Paths = %v, want %v", s3Paths, want)
+	}
+	for i := range want {
+		if s3Paths[i] != want[i] {
+			t.Fatalf("s3Paths[%d] = %q, want %q", i, s3Paths[i], want[i])
+		}
+	}
+}

@@ -21,7 +21,14 @@ subdomains to `/etc/hosts` on your workstation:
 ```
 
 Import `./secrets/tls/ca.crt` into your OS or browser trust store so HTTPS loads without warnings, then
-open `https://cra.local`.
+open `https://sbom.cra.local` (or `https://cra.local` when `--profile observability` is enabled).
+Containerized JVM services (`dtrack-apiserver`, `hawkbit`, and `hawkbit-ui`) automatically import
+`./secrets/tls/ca.crt` into a runtime truststore alongside default public CAs so internal OIDC discovery
+against `https://auth.<domain>` works out of the box.
+
+On LAN hosts whose `/etc/resolv.conf` points to a private router DNS server (such as `10.x.x.x` or
+`192.168.x.x`), `host/apply-firewall.sh` automatically allows UDP and TCP port 53 to those host resolvers
+from `dtrack_egress` and `backup_egress` while continuing to block all other private and metadata traffic.
 
 ## Private box behind NAT (Named Cloudflare Tunnel)
 

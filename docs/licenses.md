@@ -3,17 +3,16 @@
 ## Policy
 
 Non-OSI and source-available licenses (`BSL`, `SSPL`, `ELv2`, proprietary EE images) are banned across
-all profiles. Defaults allow only OSI-approved licenses (`Apache-2.0`, `MIT`, `BSD-2-Clause`,
-`BSD-3-Clause`, `MPL-2.0`, `EPL-2.0`, `PostgreSQL`), with Grafana (`AGPL-3.0`, unmodified upstream
-container image) as the sole allowed exception in `core`. Additional AGPL or GPL-heavy components
-(`Loki`, `MinIO`, `Forgejo`) were excluded in favor of permissive alternatives (`VictoriaLogs`,
-`SeaweedFS`, `Gitea`).
+all profiles. The default `core` profile uses only OSI-approved permissive and weak-copyleft licenses
+(`Apache-2.0`, `MIT`, `BSD-2-Clause`, `BSD-3-Clause`, `MPL-2.0`, `EPL-2.0`, `PostgreSQL`). Grafana
+(`AGPL-3.0`, unmodified upstream container image) is opt-in under `--profile observability` as the sole
+allowed AGPL exception. Other AGPL or GPL-heavy components (`Loki`, `MinIO`, `Forgejo`) were excluded in
+favor of permissive alternatives (`VictoriaLogs`, `SeaweedFS`, `Gitea`).
 
-crakit delivers Compose files, a static Go binary (`Apache-2.0`), and upstream registry references (all
-19 upstream images in `docker-compose.yml` are pinned to verified `@sha256:` digests; `oscrat-frontend`,
-`oscrat-jobrunner`, and `crakit` remain `:local` until published to GHCR). Air-gapped customers pull and
-save images manually on their own connected staging PC (see [airgap.md](airgap.md)), avoiding publisher
-redistribution of Alpine or Debian GPL/LGPL image layers.
+`crakit` delivers Compose files, a static Go binary (`Apache-2.0`), and pinned multi-arch container image
+references (every upstream and project image in `docker-compose.yml` is pinned to a verified `@sha256:`
+digest). Air-gapped sites pull and save images manually on their own connected staging PC (see
+[airgap.md](airgap.md)), avoiding publisher redistribution of Alpine or Debian GPL/LGPL image layers.
 
 > Engineering reference only, not legal advice. Have legal counsel review before commercial distribution.
 
@@ -29,15 +28,15 @@ redistribution of Alpine or Debian GPL/LGPL image layers.
 | step-ca (`smallstep/step-ca:0.27.5`) | `local-ca` | Apache-2.0 | Optional dev/lab internal CA; split passwords |
 | Gitea (`gitea/gitea:1.27.3`) | `gitea` | MIT | Optional Git SCM |
 | Woodpecker Server (`woodpeckerci/woodpecker-server:v3.20.1`) | `gitea` | Apache-2.0 | Agent runs on separate host/VM via `ci-grpc` |
-| Eclipse hawkBit (`hawkbit`, `hawkbit-ui`) | `ota` | EPL-2.0 | Optional fleet OTA (multi-arch `amd64` + `arm64` builds) |
+| Eclipse hawkBit (`1.2.2`: `hawkbit`, `hawkbit-ui`) | `ota` | EPL-2.0 | Optional fleet OTA with OIDC support (multi-arch `amd64` and `arm64` builds) |
 | OpenBao (`openbao/openbao:2.7.4`) | `signing` | MPL-2.0 | Optional isolated Transit KMS signing server (`raft` storage, stdout audit) |
-| Prometheus (`prom/prometheus:v3.0.1`) | `core` | Apache-2.0 | Internal-only metrics scraping |
-| Grafana (`grafana/grafana:11.5.2`) | `core` | AGPL-3.0 | Sole AGPL exception; unmodified upstream image |
+| Prometheus (`prom/prometheus:v3.0.1`) | `observability` | Apache-2.0 | Internal-only metrics scraping |
+| Grafana (`grafana/grafana:11.5.2`) | `observability` | AGPL-3.0 | Sole AGPL exception; opt-in, unmodified upstream image |
 | VictoriaMetrics / VictoriaLogs | `observability` | Apache-2.0 | `v1.106.1` / `v1.0.0-victorialogs`; internal-only |
 | GitLab CE (`gitlab/gitlab-ce:17.8.7-ce.0`) | `gitlab` | MIT (CE) | Optional GitLab CE (conflicts with `gitea`; `linux/amd64` only) |
 | GitLab Runner (`gitlab/gitlab-runner:v17.8.3`) | `gitlab` | MIT | Optional CI runner (mounts `docker.sock` in lab) |
 | Headscale (`headscale/headscale:0.29.7`) | `vpn` | BSD-3-Clause | Opt-in remote ops mesh; non-endorsement clause |
-| Authelia (`authelia/authelia:4.38.18`) | `sso` | Apache-2.0 | Optional SSO portal and Traefik `ForwardAuth` |
+| Authelia (`authelia/authelia:4.39.28`) | `sso` | Apache-2.0 | Optional SSO portal, Traefik `ForwardAuth`, and OIDC provider |
 | Restic (`restic/restic:0.17.3`) | `backup` | BSD-2-Clause | Encrypted off-box backup on `backup_egress` |
 
 ## Explicitly banned or removed

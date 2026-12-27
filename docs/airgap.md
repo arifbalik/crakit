@@ -7,9 +7,8 @@ host.
 
 1. Container bundle (customer staging PC):
    Pull the images defined in `docker-compose.yml` for your selected profiles on an internet-connected
-   staging PC (all 19 upstream images are pinned to verified `@sha256:` digests; `oscrat-frontend`,
-   `oscrat-jobrunner`, and `crakit` remain `:local` until published to GHCR, and `hawkbit`, `hawkbit-ui`,
-   and `gitlab-ce` are `linux/amd64`-only), save them with
+   staging PC (all images are pinned to verified `@sha256:` digests; every core and optional image except
+   `gitlab-ce` is published multi-arch for `linux/amd64` and `linux/arm64`), save them with
    `docker save <images...> | gzip > crakit-images.tar.gz`, and record
    `sha256sum crakit-images.tar.gz > SHA256SUMS`. Transfer the archive and checksums via USB to the
    air-gapped host, verify with `sha256sum -c SHA256SUMS`, and load with
@@ -31,5 +30,6 @@ host.
    rotated off-site, with at least 5-year retention and client-held `RESTIC_PASSWORD` escrow.
 6. Network enforcement:
    Set `AIRGAP=true` in `/etc/crakit/firewall.env` and re-run `host/apply-firewall.sh` (installed to
-   `/usr/local/sbin/crakit-apply-firewall.sh` by `host/bootstrap-host.sh`), or remove the default
-   gateway. Disable the `vpn` (Headscale) profile.
+   `/usr/local/sbin/crakit-apply-firewall.sh` by `host/bootstrap-host.sh`) to drop all outbound traffic
+   including DNS from egress bridges, or remove the default gateway. Disable the `vpn` (Headscale)
+   profile.

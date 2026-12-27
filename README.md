@@ -25,25 +25,23 @@ included GitHub Actions):
 
 From there, `crakit` handles the handoffs internally:
 
-- Dependency-Track 5.2.3 ingests the SBOM, groups versions under one parent product, and watches NVD, OSV,
-  and CISA KEV for new vulnerabilities.
-- When Dependency-Track flags a vulnerability, `triage-bridge` verifies `X-Triage-Token` (configured by
-  `crakit setup`), HMAC `X-Signature-256`, or Dependency-Track v5 `X-Webhook-Signature`, parses both v4
-  and v5 webhook schemas, records Article 14 deadlines (24h early warning, 72h notification, 14d final
-  report) and human-review drafts for KEV or actively exploited advisories (`auto_submit: false`),
-  supports CVE/GHSA/OSV/RUSTSEC/PYSEC advisories, creates the vulnerability entry in OSCRAT using cached
-  sessions with a persistent retry queue, and can optionally send outbound deadline alerts via
-  `ALERT_WEBHOOK_URL`.
-- During `/v1/release` ingest, `triage-bridge` streams uploads to temp disk with SHA-256 digests and fans
-  them out to Dependency-Track, SeaweedFS, and hawkBit (supporting both `os` and `app` distribution set
-  types via `hawkbit_type`).
-- SeaweedFS stores release archives (SBOMs, firmware, and optional detached signatures) on an internal-only
-  S3 network. Append-only or WORM immutability is provided only by off-box Object Lock Restic targets
-  configured via `host/backup.sh`.
-- hawkBit receives the firmware artifact and distribution set so you can roll out updates to devices from
-  its web UI.
-- Grafana sits at `https://<domain>` (or `https://grafana.<domain>`) as the home page, showing per-product
-  CVEs, OTA counts, and service health in one place.
+- Dependency-Track 5.2.3 ingests the SBOM (converting raw SPDX 2.2/2.3 files to CycloneDX 1.5 automatically),
+  groups versions under one parent product, and mirrors NVD, ENISA EU KEV, CISA KEV, and EPSS for new
+  vulnerabilities.
+- When Dependency-Track flags a vulnerability, `triage-bridge` verifies the webhook signature, tracks Article 14
+  deadlines (24h early warning, 72h notification, 14d final report), writes human-review drafts for KEV or
+  actively exploited advisories (`auto_submit` is always `false`), forwards findings into OSCRAT with a durable
+  retry queue, and can send outbound alerts via `ALERT_WEBHOOK_URL`.
+- During `/v1/release` ingest, `triage-bridge` streams uploads to temp disk with SHA-256 digests and fans them
+  out to Dependency-Track, SeaweedFS, and hawkBit (supporting both `os` and `app` distribution set types).
+- SeaweedFS stores release archives (original SBOMs, firmware, and detached signatures) on an internal-only S3
+  network. Off-box immutability (Object Lock / WORM) is handled through Restic targets in `host/backup.sh`.
+- hawkBit 1.2.2 receives the firmware artifact and creates a Distribution Set ready for manual or staged fleet
+  rollout from `https://ota-ui.<domain>`.
+- When `--profile observability` is enabled, Prometheus scrapes live metrics and Grafana sits at
+  `https://<domain>` (and `https://grafana.<domain>`) showing per-product CVEs, OTA counts, and service health.
+- When `--profile sso` is enabled, Authelia 4.39.28 handles unified login across Grafana and Gitea (ForwardAuth)
+  as well as Dependency-Track and hawkBit (OIDC), with automatic local CA trust for `local-ca` installs.
 
 ## Drop-in GitHub Actions
 
@@ -116,7 +114,8 @@ If Docker Engine, Docker Compose v2, and Go 1.24+ are already installed, you can
    snippet.
 
 3. Configure DNS, wildcard TLS, or a Named Cloudflare Tunnel (see
-   [docs/dns-and-tls.md](docs/dns-and-tls.md)), then open `https://<domain>` for the Grafana home hub.
+   [docs/dns-and-tls.md](docs/dns-and-tls.md)), then sign in at `https://auth.<domain>` (with `sso`),
+   `https://sbom.<domain>`, or `https://grafana.<domain>` (with `observability`).
 
 4. Check host health, disk, swap, and rendered configs at any time:
 

@@ -68,6 +68,11 @@ Signing and release ingestion are intentionally separate endpoints with separate
    `transit/sign/*` request is recorded in container logs and collected by `victorialogs` when the
    `observability` profile is enabled.
 
+   After a host reboot or power cycle, OpenBao intentionally starts sealed so a stolen or offline device
+   cannot sign artifacts without your unseal key. Run `bao operator unseal <UNSEAL_KEY>` once after boot
+   to re-enable `POST /v1/sign` (all other services, including `ota-ddi` and `/v1/release`, recover
+   automatically without unsealing).
+
 4. Create a new key inside OpenBao (or BYOK-import an existing PKCS#8 key with `exportable=false`):
 
    ```sh

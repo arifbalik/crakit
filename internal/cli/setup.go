@@ -3,8 +3,10 @@ package cli
 import (
 	"bufio"
 	"bytes"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -23,9 +25,200 @@ import (
 )
 
 var (
-	slugRe   = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
-	bucketRe = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$`)
+	slugRe          = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+	bucketRe        = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$`)
+	oscratInstallRe = regexp.MustCompile(`curl -sSfL ([^|\n]+) \| sh -s -- ([^\n]+)`)
 )
+
+const (
+	oscratCommit         = "c2e4eeb89f4a9469eda259a51e4f79e1f71b1c24"
+	oscratTarballURL     = "https://codeload.github.com/UnicisTech/OSCRAT/tar.gz/" + oscratCommit
+	oscratTarballSHA256  = "bcb2062c3870f687814ce5d8be06d898ad3503013b85448a85c3fbe847b1e5e3"
+	oscratFrontendLocal  = "oscrat-frontend:local"
+	oscratJobrunnerLocal = "oscrat-jobrunner:local"
+)
+
+func hasProfile(profiles, target string) bool {
+	for _, p := range strings.Split(profiles, ",") {
+		if strings.TrimSpace(p) == target {
+			return true
+		}
+	}
+	return false
+}
+
+func missingLocalOSCRATImages(env map[string]string, activeProfiles string, exists func(string) bool) (frontend, jobrunner bool) {
+	fe := strings.TrimSpace(env["OSCRAT_FRONTEND_IMAGE"])
+	if fe == "" {
+		fe = oscratFrontendLocal
+	}
+	if fe == oscratFrontendLocal && !exists(fe) {
+		frontend = true
+	}
+	jr := strings.TrimSpace(env["OSCRAT_JOBRUNNER_IMAGE"])
+	if jr == "" {
+		jr = oscratJobrunnerLocal
+	}
+	if hasProfile(activeProfiles, "oscrat-worker") && jr == oscratJobrunnerLocal && !exists(jr) {
+		jobrunner = true
+	}
+	return frontend, jobrunner
+}
+
+func patchJobrunnerDockerfile(src string) (string, error) {
+	installCount := 0
+	patched := oscratInstallRe.ReplaceAllStringFunc(src, func(match string) string {
+		installCount++
+		parts := oscratInstallRe.FindStringSubmatch(match)
+		return fmt.Sprintf("curl -sSfL --retry 5 --retry-delay 2 --retry-all-errors %s -o /tmp/install.sh && sh /tmp/install.sh %s && rm -f /tmp/install.sh", parts[1], parts[2])
+	})
+	if installCount < 2 {
+		return "", fmt.Errorf("expected at least 2 installer curl lines in Dockerfile.jobrunner, matched %d", installCount)
+	}
+	const oldCmd = `CMD ["./node_modules/.bin/tsx"`
+	if strings.Count(patched, oldCmd) != 1 {
+		return "", fmt.Errorf("expected exactly 1 tsx CMD line in Dockerfile.jobrunner, matched %d", strings.Count(patched, oldCmd))
+	}
+	const tsxInstall = `RUN npm install --no-save --prefix /opt/tsx tsx@4.20.3 && mkdir -p ./node_modules/.bin && ln -sf /opt/tsx/node_modules/.bin/tsx ./node_modules/.bin/tsx`
+	patched = strings.Replace(patched, oldCmd, tsxInstall+"\n\n"+oldCmd, 1)
+	return patched, nil
+}
+
+func fetchOSCRATSource(tmpDir string) (string, error) {
+	client := &http.Client{Timeout: 2 * time.Minute}
+	resp, err := client.Get(oscratTarballURL)
+	if err != nil {
+		return "", fmt.Errorf("download OSCRAT %s: %w", oscratCommit[:7], err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("download OSCRAT %s: HTTP %d", oscratCommit[:7], resp.StatusCode)
+	}
+
+	tarPath := filepath.Join(tmpDir, "oscrat.tar.gz")
+	f, err := os.Create(tarPath)
+	if err != nil {
+		return "", err
+	}
+	h := sha256.New()
+	if _, err := io.Copy(io.MultiWriter(f, h), resp.Body); err != nil {
+		f.Close()
+		return "", fmt.Errorf("save OSCRAT tarball: %w", err)
+	}
+	if err := f.Close(); err != nil {
+		return "", err
+	}
+	got := hex.EncodeToString(h.Sum(nil))
+	if got != oscratTarballSHA256 {
+		return "", fmt.Errorf("OSCRAT tarball sha256 mismatch: got %s, want %s", got, oscratTarballSHA256)
+	}
+
+	srcDir := filepath.Join(tmpDir, "src")
+	if err := os.MkdirAll(srcDir, 0o755); err != nil {
+		return "", err
+	}
+	cmd := exec.Command("tar", "-xzf", tarPath, "--strip-components=1", "-C", srcDir)
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	if err := cmd.Run(); err != nil {
+		return "", fmt.Errorf("extract OSCRAT tarball: %w", err)
+	}
+	return srcDir, nil
+}
+
+func ensureLocalOSCRATImages(root string, env map[string]string, activeProfiles string, dryRun bool) error {
+	needFE, needJR := missingLocalOSCRATImages(env, activeProfiles, func(img string) bool {
+		return exec.Command("docker", "image", "inspect", img).Run() == nil
+	})
+	if !needFE && !needJR {
+		return nil
+	}
+
+	srcDir := strings.TrimSpace(env["OSCRAT_SRC"])
+	if srcDir == "" {
+		srcDir = "../OSCRAT"
+	}
+	if !filepath.IsAbs(srcDir) {
+		srcDir = filepath.Join(root, srcDir)
+	}
+	hasLocalSrc := true
+	if needFE {
+		if _, err := os.Stat(filepath.Join(srcDir, "Dockerfile.frontend")); err != nil {
+			hasLocalSrc = false
+		}
+	}
+	if needJR {
+		if _, err := os.Stat(filepath.Join(srcDir, "Dockerfile.jobrunner")); err != nil {
+			hasLocalSrc = false
+		}
+	}
+
+	if dryRun {
+		if !hasLocalSrc {
+			fmt.Printf("[dry-run] fetch %s (sha256 %s)\n", oscratTarballURL, oscratTarballSHA256[:12])
+			srcDir = "<temp-oscrat-src>"
+		}
+		if needFE {
+			fmt.Printf("[dry-run] docker build --network=host -f %s/Dockerfile.frontend --build-arg NEXT_PUBLIC_MATOMO_URL= --build-arg NEXT_PUBLIC_MATOMO_SITE_ID= -t %s %s\n", srcDir, oscratFrontendLocal, srcDir)
+		}
+		if needJR {
+			fmt.Printf("[dry-run] docker build --network=host -f <patched-Dockerfile.jobrunner> -t %s %s\n", oscratJobrunnerLocal, srcDir)
+		}
+		return nil
+	}
+
+	tmpDir, err := os.MkdirTemp("", "crakit-oscrat-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmpDir)
+
+	if !hasLocalSrc {
+		fmt.Printf("Fetching pinned OSCRAT source (%s)...\n", oscratCommit[:7])
+		srcDir, err = fetchOSCRATSource(tmpDir)
+		if err != nil {
+			return err
+		}
+	}
+
+	if needFE {
+		fmt.Printf("Building %s from %s...\n", oscratFrontendLocal, srcDir)
+		feFile := filepath.Join(srcDir, "Dockerfile.frontend")
+		if err := runCmd(root, false, []string{"DOCKER_BUILDKIT=0"}, "docker", "build",
+			"--network=host",
+			"-f", feFile,
+			"--build-arg", "NEXT_PUBLIC_MATOMO_URL=",
+			"--build-arg", "NEXT_PUBLIC_MATOMO_SITE_ID=",
+			"-t", oscratFrontendLocal,
+			srcDir); err != nil {
+			return fmt.Errorf("build %s: %w", oscratFrontendLocal, err)
+		}
+	}
+
+	if needJR {
+		fmt.Printf("Building %s from %s...\n", oscratJobrunnerLocal, srcDir)
+		raw, err := os.ReadFile(filepath.Join(srcDir, "Dockerfile.jobrunner"))
+		if err != nil {
+			return err
+		}
+		patched, err := patchJobrunnerDockerfile(string(raw))
+		if err != nil {
+			return err
+		}
+		jrFile := filepath.Join(tmpDir, "Dockerfile.jobrunner")
+		if err := os.WriteFile(jrFile, []byte(patched), 0o600); err != nil {
+			return err
+		}
+		if err := runCmd(root, false, []string{"DOCKER_BUILDKIT=0"}, "docker", "build",
+			"--network=host",
+			"-f", jrFile,
+			"-t", oscratJobrunnerLocal,
+			srcDir); err != nil {
+			return fmt.Errorf("build %s: %w", oscratJobrunnerLocal, err)
+		}
+	}
+	return nil
+}
 
 func LoadEnv(path string) map[string]string {
 	out := map[string]string{}
@@ -523,13 +716,7 @@ func RunSetup(root string, args []string) error {
 	if activeProfiles == "" {
 		activeProfiles = env["COMPOSE_PROFILES"]
 	}
-	useSSO := false
-	for _, p := range strings.Split(activeProfiles, ",") {
-		if strings.TrimSpace(p) == "sso" {
-			useSSO = true
-			break
-		}
-	}
+	useSSO := hasProfile(activeProfiles, "sso")
 	if *dryRun {
 		fmt.Printf("[dry-run] set SSO_ENABLED=%t in .env\n", useSSO)
 	} else {
@@ -561,6 +748,10 @@ func RunSetup(root string, args []string) error {
 		if err := runCmd(root, *dryRun, []string{"DOCKER_BUILDKIT=0"}, "docker", "build", "-t", "crakit:local", "."); err != nil {
 			return err
 		}
+	}
+
+	if err := ensureLocalOSCRATImages(root, env, activeProfiles, *dryRun); err != nil {
+		return err
 	}
 
 	dcArgs := []string{"compose"}

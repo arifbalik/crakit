@@ -340,3 +340,53 @@ func TestProvisionDTrackWebhookAbortsOnSecretManagerFailure(t *testing.T) {
 		})
 	}
 }
+
+func TestMissingLocalOSCRATImages(t *testing.T) {
+	none := func(string) bool { return false }
+	fe, jr := missingLocalOSCRATImages(map[string]string{}, "ota,sso", none)
+	if !fe || jr {
+		t.Fatalf("default without oscrat-worker: got fe=%t jr=%t, want true false", fe, jr)
+	}
+
+	fe, jr = missingLocalOSCRATImages(map[string]string{}, "ota,oscrat-worker,sso", none)
+	if !fe || !jr {
+		t.Fatalf("default with oscrat-worker: got fe=%t jr=%t, want true true", fe, jr)
+	}
+
+	fe, jr = missingLocalOSCRATImages(map[string]string{
+		"OSCRAT_FRONTEND_IMAGE":  "ghcr.io/example/oscrat-frontend:v1",
+		"OSCRAT_JOBRUNNER_IMAGE": "ghcr.io/example/oscrat-jobrunner:v1",
+	}, "oscrat-worker", none)
+	if fe || jr {
+		t.Fatalf("registry images should not trigger local build: got fe=%t jr=%t", fe, jr)
+	}
+
+	present := func(img string) bool { return img == oscratFrontendLocal }
+	fe, jr = missingLocalOSCRATImages(map[string]string{}, "oscrat-worker", present)
+	if fe || !jr {
+		t.Fatalf("existing frontend with missing jobrunner: got fe=%t jr=%t, want false true", fe, jr)
+	}
+}
+
+func TestPatchJobrunnerDockerfile(t *testing.T) {
+	src := strings.Join([]string{
+		"RUN curl -sSfL https://raw.githubusercontent.com/anchore/syft/main/install.sh | sh -s -- -b /usr/local/bin",
+		"RUN curl -sSfL https://raw.githubusercontent.com/anchore/grype/v0.116.0/install.sh | sh -s -- -b /usr/local/bin v0.116.0",
+		`CMD ["./node_modules/.bin/tsx", "dist/apps/jobrunner/src/index.js"]`,
+	}, "\n")
+
+	out, err := patchJobrunnerDockerfile(src)
+	if err != nil {
+		t.Fatalf("patchJobrunnerDockerfile failed: %v", err)
+	}
+	if strings.Count(out, "--retry-all-errors") != 2 {
+		t.Fatalf("expected 2 retry-all-errors installer lines, got:\n%s", out)
+	}
+	if !strings.Contains(out, "tsx@4.20.3") || !strings.Contains(out, `CMD ["./node_modules/.bin/tsx"`) {
+		t.Fatalf("expected tsx@4.20.3 install before CMD, got:\n%s", out)
+	}
+
+	if _, err := patchJobrunnerDockerfile("FROM node:22\n"); err == nil {
+		t.Fatalf("expected error on unmatched Dockerfile.jobrunner")
+	}
+}

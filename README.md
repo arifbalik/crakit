@@ -42,6 +42,7 @@ From there, `crakit` handles the handoffs internally:
   `https://<domain>` (and `https://grafana.<domain>`) showing per-product CVEs, OTA counts, and service health.
 - When `--profile sso` is enabled, Authelia 4.39.28 handles unified login across Grafana and Gitea (ForwardAuth)
   as well as Dependency-Track and hawkBit (OIDC), with automatic local CA trust for `local-ca` installs.
+  OSCRAT currently uses its own NextAuth email/password login; Authelia SSO support for OSCRAT is planned.
 
 ## Drop-in GitHub Actions
 

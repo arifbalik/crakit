@@ -47,7 +47,7 @@ flowchart LR
 | Generic signing KMS | OpenBao (`openbao/openbao:2.7.4`) | `signing` | `signing_internal` | Isolated Transit KMS (`raft` storage, stdout audit); exposed only via `sign.*` `/v1/sign` |
 | Observability stack | Prometheus, `crakit-exporter`, Grafana, VictoriaMetrics, VictoriaLogs | `observability` | `obs_internal`, `edge_grafana`, `edge_*` | Dashboards at `https://grafana.<domain>`; exporter, Prometheus, and VictoriaMetrics/Logs internal-only |
 | Remote ops mesh | Headscale (BSD-3-Clause) | `vpn` | `edge_headscale` | Opt-in; metrics on `127.0.0.1:9090`; off in air-gap |
-| Single sign-on | Authelia (Apache-2.0) | `sso` | `edge_authelia` | SSO portal at `auth.*`; ForwardAuth (Grafana, Gitea) and OIDC (Dependency-Track, hawkBit) |
+| Single sign-on | Authelia (Apache-2.0) | `sso` | `edge_authelia` | SSO portal at `auth.*`; ForwardAuth (Grafana, Gitea) and OIDC (Dependency-Track, hawkBit); OSCRAT SSO planned |
 | Encrypted backup | Restic + `host/backup.sh` | `backup` | `backup_egress` | Logical `pg_dump`, quiesced volumes (including `openbao_data`), `./secrets` |
 | Triage, ingest, sign | `triage-bridge` (`FROM scratch`) | `core` | `triage_internal`, `edge_*`, `archive_internal`, `signing_internal` | `128m` default limit, `/tmp` streaming, retry queue, scoped ingest/sign tokens, alert webhook |
 

@@ -12,3 +12,10 @@ listener "tcp" {
   address     = "0.0.0.0:8200"
   tls_disable = 1
 }
+
+audit "file" "stdout" {
+  description = "Audit log to container stdout"
+  options {
+    file_path = "stdout"
+  }
+}

@@ -1,0 +1,24 @@
+# Domains, DNS, and TLS
+
+`crakit` routes each service under a dedicated subdomain of `CRA_DOMAIN` (default `cra.local`) through
+Traefik on ports 80 and 443.
+
+## Production (wildcard DNS and TLS)
+
+1. Point a wildcard DNS record (`*.cra.example.com` and `cra.example.com`) at your `crakit` host.
+2. Place your TLS certificate chain and private key at `./secrets/tls/tls.crt` (mode `0444`) and
+   `./secrets/tls/tls.key` (mode `0400`).
+3. Set `CRA_DOMAIN=cra.example.com` in `.env` and run `crakit render` to update Traefik, Headscale,
+   Authelia, and the Grafana home hub.
+
+## Local lab (`cra.local` and `/etc/hosts`)
+
+When running with the built-in `--profile local-ca` certificate authority (`step-ca`), add the host IP and
+subdomains to `/etc/hosts` on your workstation:
+
+```text
+127.0.0.1 cra.local grafana.cra.local oscrat.cra.local sbom.cra.local sbom-api.cra.local ingest.cra.local auth.cra.local git.cra.local ci.cra.local ci-grpc.cra.local ota.cra.local ota-ui.cra.local ota-ddi.cra.local vpn.cra.local
+```
+
+Import `./secrets/tls/ca.crt` into your OS or browser trust store so HTTPS loads without warnings, then
+open `https://cra.local`.

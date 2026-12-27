@@ -243,6 +243,7 @@ services:
       - DT_OIDC_USERNAME_CLAIM=preferred_username
       - DT_OIDC_TEAMS_CLAIM=groups
       - DT_OIDC_USER_PROVISIONING=true
+      - DT_TELEMETRY_SUBMISSION_DEFAULT_ENABLED=false
     secrets:
       - dtrack_db_password
     volumes:
@@ -683,6 +684,10 @@ services:
       - GF_USERS_ALLOW_SIGN_UP=false
       - GF_ANALYTICS_REPORTING_ENABLED=false
       - GF_ANALYTICS_CHECK_FOR_UPDATES=false
+      - GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES=false
+      - GF_PLUGINS_PREINSTALL_DISABLED=true
+      - GF_PLUGINS_PUBLIC_KEY_RETRIEVAL_DISABLED=true
+      - GF_SECURITY_ANGULAR_SUPPORT_ENABLED=false
       - GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH=/etc/grafana/provisioning/dashboards/crakit-overview.json
       - GF_AUTH_PROXY_ENABLED=${SSO_ENABLED:-false}
       - GF_AUTH_PROXY_HEADER_NAME=Remote-User
@@ -733,11 +738,11 @@ services:
     cap_drop: [ALL]
     environment:
       - TZ=UTC
+      - X_AUTHELIA_CONFIG_FILTERS=template
       - AUTHELIA_IDENTITY_VALIDATION_RESET_PASSWORD_JWT_SECRET_FILE=/run/secrets/authelia_jwt_secret
       - AUTHELIA_SESSION_SECRET_FILE=/run/secrets/authelia_session_secret
       - AUTHELIA_STORAGE_ENCRYPTION_KEY_FILE=/run/secrets/authelia_storage_key
       - AUTHELIA_IDENTITY_PROVIDERS_OIDC_HMAC_SECRET_FILE=/run/secrets/authelia_oidc_hmac
-      - AUTHELIA_IDENTITY_PROVIDERS_OIDC_ISSUER_PRIVATE_KEY_FILE=/run/secrets/authelia_oidc_key
     secrets:
       - authelia_jwt_secret
       - authelia_session_secret
@@ -810,7 +815,7 @@ services:
   # ==========================================================
   restic:
     profiles: ["backup"]
-    image: ${RESTIC_IMAGE:-restic/restic:0.17.3@sha256:a32e21dc17b5ab736c7f8a74f7d79bba516052acf9c10ab46f90ec118f90ca87}
+    image: ${RESTIC_IMAGE:-restic/restic:0.17.3@sha256:8f5a62b422a2cb1277ea0dd6e826fe1acf649e5b9f02d60e5268d5fd1976255a}
     <<: *hardening
     mem_limit: ${RESTIC_MEM_LIMIT:-512m}
     cpus: ${RESTIC_CPUS:-1.0}

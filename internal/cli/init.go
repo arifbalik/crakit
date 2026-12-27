@@ -135,7 +135,7 @@ func RunInit(root string) error {
 
 	hbDBPw, _ := os.ReadFile(sec("hawkbit-db.pass"))
 	hbAdminPw := randHex(24)
-	hbProps := fmt.Sprintf("spring.datasource.password=%s\nhawkbit.security.user.admin.tenant=DEFAULT\nhawkbit.security.user.admin.password={noop}%s\nhawkbit.security.user.admin.roles=TENANT_ADMIN\nspring.servlet.multipart.max-file-size=256MB\nspring.servlet.multipart.max-request-size=256MB\n",
+	hbProps := fmt.Sprintf("spring.datasource.password=%s\nhawkbit.security.user.admin.tenant=DEFAULT\nhawkbit.security.user.admin.password={noop}%s\nhawkbit.security.user.admin.roles=TENANT_ADMIN\nspring.servlet.multipart.max-file-size=256MB\nspring.servlet.multipart.max-request-size=256MB\nspring.jpa.open-in-view=false\nspringdoc.api-docs.enabled=false\nspringdoc.swagger-ui.enabled=false\n",
 		strings.TrimSpace(string(hbDBPw)), hbAdminPw)
 	if err := writeSecretIfMissing(sec("hawkbit.properties"), hbProps, 0o444); err != nil {
 		return err

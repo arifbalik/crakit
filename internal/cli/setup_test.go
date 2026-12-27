@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 )
 
@@ -388,5 +389,64 @@ func TestPatchJobrunnerDockerfile(t *testing.T) {
 
 	if _, err := patchJobrunnerDockerfile("FROM node:22\n"); err == nil {
 		t.Fatalf("expected error on unmatched Dockerfile.jobrunner")
+	}
+}
+
+func TestShouldFallbackLoopback(t *testing.T) {
+	cases := []struct {
+		host, domain string
+		want         bool
+	}{
+		{"cra.local", "cra.local", true},
+		{"sbom-api.cra.local", "cra.local", true},
+		{"SBOM-API.CRA.LOCAL.", "cra.local", true},
+		{"evilcra.local", "cra.local", false},
+		{"example.com", "cra.local", false},
+		{"sbom-api.cra.local", "", false},
+	}
+	for _, tc := range cases {
+		if got := shouldFallbackLoopback(tc.host, tc.domain); got != tc.want {
+			t.Fatalf("shouldFallbackLoopback(%q, %q) = %t, want %t", tc.host, tc.domain, got, tc.want)
+		}
+	}
+}
+
+func TestRenderAllPermissionsUnderUmask077(t *testing.T) {
+	oldUmask := syscall.Umask(0o077)
+	defer syscall.Umask(oldUmask)
+	root := t.TempDir()
+	files := map[string]string{
+		"config/traefik/dynamic.yml.tmpl":                                  "domain: ${CRA_DOMAIN}\n",
+		"config/headscale/config.yaml.tmpl":                                "server_url: https://vpn.${CRA_DOMAIN}\n",
+		"config/authelia/configuration.yml.tmpl":                           "issuer: ${CRA_DOMAIN}\n",
+		"config/grafana/provisioning/dashboards/crakit-overview.json.tmpl": `{"panels":[{"id":100}]}`,
+		".env": "CRA_DOMAIN=cra.local\n",
+	}
+	for rel, content := range files {
+		p := filepath.Join(root, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("CRA_ACTIVE_SERVICES", "oscrat,dtrack")
+	if err := RunRenderAll(root); err != nil {
+		t.Fatalf("RunRenderAll failed: %v", err)
+	}
+	for _, rel := range []string{
+		"config/traefik/dynamic.yml",
+		"config/headscale/config.yaml",
+		"config/authelia/configuration.yml",
+		"config/grafana/provisioning/dashboards/crakit-overview.json",
+	} {
+		fi, err := os.Stat(filepath.Join(root, rel))
+		if err != nil {
+			t.Fatalf("stat %s: %v", rel, err)
+		}
+		if fi.Mode().Perm() != 0o644 {
+			t.Fatalf("%s mode = %o, want 644", rel, fi.Mode().Perm())
+		}
 	}
 }

@@ -3,14 +3,17 @@ package cli
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
@@ -126,12 +129,13 @@ func fetchOSCRATSource(tmpDir string) (string, error) {
 	return srcDir, nil
 }
 
-func ensureLocalOSCRATImages(root string, env map[string]string, activeProfiles string, dryRun bool) error {
+func ensureLocalOSCRATImages(root string, env map[string]string, activeProfiles string, dryRun bool) (string, func(), error) {
+	noop := func() {}
 	needFE, needJR := missingLocalOSCRATImages(env, activeProfiles, func(img string) bool {
 		return exec.Command("docker", "image", "inspect", img).Run() == nil
 	})
 	if !needFE && !needJR {
-		return nil
+		return "", noop, nil
 	}
 
 	srcDir := strings.TrimSpace(env["OSCRAT_SRC"])
@@ -164,20 +168,21 @@ func ensureLocalOSCRATImages(root string, env map[string]string, activeProfiles 
 		if needJR {
 			fmt.Printf("[dry-run] docker build --network=host -f <patched-Dockerfile.jobrunner> -t %s %s\n", oscratJobrunnerLocal, srcDir)
 		}
-		return nil
+		return srcDir, noop, nil
 	}
 
 	tmpDir, err := os.MkdirTemp("", "crakit-oscrat-*")
 	if err != nil {
-		return err
+		return "", noop, err
 	}
-	defer os.RemoveAll(tmpDir)
+	cleanup := func() { _ = os.RemoveAll(tmpDir) }
 
 	if !hasLocalSrc {
 		fmt.Printf("Fetching pinned OSCRAT source (%s)...\n", oscratCommit[:7])
 		srcDir, err = fetchOSCRATSource(tmpDir)
 		if err != nil {
-			return err
+			cleanup()
+			return "", noop, err
 		}
 	}
 
@@ -191,7 +196,8 @@ func ensureLocalOSCRATImages(root string, env map[string]string, activeProfiles 
 			"--build-arg", "NEXT_PUBLIC_MATOMO_SITE_ID=",
 			"-t", oscratFrontendLocal,
 			srcDir); err != nil {
-			return fmt.Errorf("build %s: %w", oscratFrontendLocal, err)
+			cleanup()
+			return "", noop, fmt.Errorf("build %s: %w", oscratFrontendLocal, err)
 		}
 	}
 
@@ -199,25 +205,157 @@ func ensureLocalOSCRATImages(root string, env map[string]string, activeProfiles 
 		fmt.Printf("Building %s from %s...\n", oscratJobrunnerLocal, srcDir)
 		raw, err := os.ReadFile(filepath.Join(srcDir, "Dockerfile.jobrunner"))
 		if err != nil {
-			return err
+			cleanup()
+			return "", noop, err
 		}
 		patched, err := patchJobrunnerDockerfile(string(raw))
 		if err != nil {
-			return err
+			cleanup()
+			return "", noop, err
 		}
 		jrFile := filepath.Join(tmpDir, "Dockerfile.jobrunner")
 		if err := os.WriteFile(jrFile, []byte(patched), 0o600); err != nil {
-			return err
+			cleanup()
+			return "", noop, err
 		}
 		if err := runCmd(root, false, []string{"DOCKER_BUILDKIT=0"}, "docker", "build",
 			"--network=host",
 			"-f", jrFile,
 			"-t", oscratJobrunnerLocal,
 			srcDir); err != nil {
-			return fmt.Errorf("build %s: %w", oscratJobrunnerLocal, err)
+			cleanup()
+			return "", noop, fmt.Errorf("build %s: %w", oscratJobrunnerLocal, err)
 		}
 	}
-	return nil
+	return srcDir, cleanup, nil
+}
+
+func shouldFallbackLoopback(host, domain string) bool {
+	h := strings.ToLower(strings.TrimSuffix(host, "."))
+	d := strings.ToLower(strings.TrimSuffix(domain, "."))
+	return d != "" && (h == d || strings.HasSuffix(h, "."+d))
+}
+
+func pullableServices(root, activeProfiles string, env map[string]string) []string {
+	args := []string{"compose"}
+	for _, p := range strings.Split(activeProfiles, ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			args = append(args, "--profile", p)
+		}
+	}
+	args = append(args, "config", "--services")
+	cmd := exec.Command("docker", args...)
+	cmd.Dir = root
+	raw, err := cmd.Output()
+	if err != nil {
+		return nil
+	}
+	skip := map[string]bool{
+		"triage-bridge":   true,
+		"crakit-exporter": true,
+	}
+	fe := strings.TrimSpace(env["OSCRAT_FRONTEND_IMAGE"])
+	if fe == "" || fe == oscratFrontendLocal {
+		skip["oscrat-frontend"] = true
+	}
+	jr := strings.TrimSpace(env["OSCRAT_JOBRUNNER_IMAGE"])
+	if jr == "" || jr == oscratJobrunnerLocal {
+		skip["oscrat-jobrunner"] = true
+	}
+	var out []string
+	for _, line := range strings.Split(string(raw), "\n") {
+		svc := strings.TrimSpace(line)
+		if svc != "" && !skip[svc] {
+			out = append(out, svc)
+		}
+	}
+	return out
+}
+
+func ensureOSCRATSchema(root, oscratSrc string, env map[string]string, dryRun bool) error {
+	if dryRun {
+		fmt.Println("[dry-run] apply OSCRAT Prisma migrations if WorkerJob table is missing")
+		return nil
+	}
+	checkOut, err := exec.Command("docker", "compose", "exec", "-T", "oscrat-db",
+		"psql", "-U", "oscrat", "-d", "oscrat", "-tAc", `SELECT to_regclass('public."WorkerJob"')`).Output()
+	if err == nil && strings.Contains(string(checkOut), "WorkerJob") {
+		return nil
+	}
+
+	prismaDir := ""
+	tmpDir := ""
+	defer func() {
+		if tmpDir != "" {
+			_ = os.RemoveAll(tmpDir)
+		}
+	}()
+	for _, cand := range []string{oscratSrc, strings.TrimSpace(env["OSCRAT_SRC"]), filepath.Join(root, "..", "OSCRAT")} {
+		if cand == "" {
+			continue
+		}
+		if !filepath.IsAbs(cand) {
+			cand = filepath.Join(root, cand)
+		}
+		if _, err := os.Stat(filepath.Join(cand, "packages", "model", "prisma", "schema.prisma")); err == nil {
+			prismaDir = filepath.Join(cand, "packages", "model", "prisma")
+			break
+		}
+	}
+	if prismaDir == "" {
+		tmpDir, err = os.MkdirTemp("", "crakit-prisma-src-*")
+		if err != nil {
+			return err
+		}
+		src, ferr := fetchOSCRATSource(tmpDir)
+		if ferr != nil {
+			return ferr
+		}
+		prismaDir = filepath.Join(src, "packages", "model", "prisma")
+	}
+
+	const nodeToolImg = "node:22.23.4-bookworm-slim"
+	cacheDir := filepath.Join(os.TempDir(), "crakit-prisma-cli")
+	if os.Geteuid() == 0 {
+		cacheDir = "/var/cache/crakit/prisma-cli"
+	}
+	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
+		return err
+	}
+	if _, err := os.Stat(filepath.Join(cacheDir, "node_modules", ".bin", "prisma")); err != nil {
+		fmt.Println("Installing prisma@6.7.0 CLI for OSCRAT schema migration...")
+		if err := runCmd(root, false, nil, "docker", "run", "--rm", "--network=host",
+			"-v", cacheDir+":/prisma-cli",
+			nodeToolImg,
+			"sh", "-eu", "-c", "CHECKPOINT_DISABLE=1 npm --prefix /prisma-cli install --no-save --no-audit --no-fund prisma@6.7.0"); err != nil {
+			return fmt.Errorf("install prisma CLI: %w", err)
+		}
+	}
+
+	netRaw, err := exec.Command("docker", "compose", "exec", "-T", "oscrat-db", "hostname").Output()
+	_ = netRaw
+	if err != nil {
+		return fmt.Errorf("oscrat-db not ready for migration: %w", err)
+	}
+	dbIDRaw, err := exec.Command("docker", "compose", "ps", "-q", "oscrat-db").Output()
+	if err != nil || strings.TrimSpace(string(dbIDRaw)) == "" {
+		return fmt.Errorf("could not find oscrat-db container ID")
+	}
+	netNameRaw, err := exec.Command("docker", "inspect", strings.TrimSpace(string(dbIDRaw)),
+		"--format", "{{range $k, $v := .NetworkSettings.Networks}}{{$k}}{{end}}").Output()
+	netName := strings.TrimSpace(string(netNameRaw))
+	if err != nil || netName == "" {
+		netName = "crakit_oscrat_internal"
+	}
+
+	fmt.Println("Applying OSCRAT Prisma migrations...")
+	return runCmd(root, false, nil, "docker", "run", "--rm",
+		"--network", netName,
+		"-v", cacheDir+":/prisma-cli:ro",
+		"-v", prismaDir+":/prisma:ro",
+		"-v", filepath.Join(root, "secrets", "oscrat-db.pass")+":/run/secrets/oscrat-db.pass:ro",
+		nodeToolImg,
+		"sh", "-eu", "-c", `pw=$(tr -d "\r\n" < /run/secrets/oscrat-db.pass); export DATABASE_URL="postgresql://oscrat:${pw}@oscrat-db:5432/oscrat" CHECKPOINT_DISABLE=1; /prisma-cli/node_modules/.bin/prisma migrate deploy --schema=/prisma/schema.prisma`)
 }
 
 func LoadEnv(path string) map[string]string {
@@ -253,6 +391,10 @@ func runCmd(root string, dryRun bool, extraEnv []string, name string, args ...st
 }
 
 func httpClientWithCA(root string) *http.Client {
+	domain := LoadEnv(filepath.Join(root, ".env"))["CRA_DOMAIN"]
+	if domain == "" {
+		domain = "cra.local"
+	}
 	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12}
 	if caBytes, err := os.ReadFile(filepath.Join(root, "secrets", "tls", "ca.crt")); err == nil {
 		pool, _ := x509.SystemCertPool()
@@ -262,9 +404,24 @@ func httpClientWithCA(root string) *http.Client {
 		pool.AppendCertsFromPEM(caBytes)
 		tlsCfg.RootCAs = pool
 	}
+	dialer := &net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}
 	return &http.Client{
-		Timeout:   15 * time.Second,
-		Transport: &http.Transport{TLSClientConfig: tlsCfg},
+		Timeout: 15 * time.Second,
+		Transport: &http.Transport{
+			TLSClientConfig: tlsCfg,
+			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+				conn, err := dialer.DialContext(ctx, network, addr)
+				if err == nil {
+					return conn, nil
+				}
+				var dnsErr *net.DNSError
+				host, port, splitErr := net.SplitHostPort(addr)
+				if splitErr == nil && errors.As(err, &dnsErr) && shouldFallbackLoopback(host, domain) {
+					return dialer.DialContext(ctx, network, net.JoinHostPort("127.0.0.1", port))
+				}
+				return nil, err
+			},
+		},
 	}
 }
 
@@ -733,25 +890,83 @@ func RunSetup(root string, args []string) error {
 		provisionAutheliaAdmin(root, domain, env, *dryRun)
 	}
 
-	if _, err := os.Stat(filepath.Join(root, "secrets", "tls", "tls.crt")); os.IsNotExist(err) {
-		if err := runCmd(root, *dryRun, nil, "docker", "compose", "--profile", "local-ca", "up", "-d", "step-ca"); err != nil {
-			return err
-		}
-		if *dryRun {
+	// Pull upstream images concurrently with local image builds to cut fresh-host bootstrap time.
+	var oscratSrc string
+	oscratCleanup := func() {}
+	defer func() { oscratCleanup() }()
+
+	if *dryRun {
+		if _, err := os.Stat(filepath.Join(root, "secrets", "tls", "tls.crt")); os.IsNotExist(err) {
+			_ = runCmd(root, true, nil, "docker", "compose", "--profile", "local-ca", "up", "-d", "step-ca")
 			fmt.Println("[dry-run] crakit bootstrap-tls")
-		} else if err := RunBootstrapTLS(root); err != nil {
-			return err
 		}
-	}
-
-	if exec.Command("docker", "image", "inspect", "crakit:local").Run() != nil {
-		if err := runCmd(root, *dryRun, []string{"DOCKER_BUILDKIT=0"}, "docker", "build", "-t", "crakit:local", "."); err != nil {
-			return err
+		if exec.Command("docker", "image", "inspect", "crakit:local").Run() != nil {
+			_ = runCmd(root, true, []string{"DOCKER_BUILDKIT=0"}, "docker", "build", "-t", "crakit:local", ".")
 		}
-	}
+		_, _, _ = ensureLocalOSCRATImages(root, env, activeProfiles, true)
+	} else {
+		pullCh := make(chan error, 1)
+		go func() {
+			svcs := pullableServices(root, activeProfiles, env)
+			if len(svcs) == 0 {
+				pullCh <- nil
+				return
+			}
+			pArgs := []string{"compose"}
+			for _, p := range strings.Split(activeProfiles, ",") {
+				if p = strings.TrimSpace(p); p != "" {
+					pArgs = append(pArgs, "--profile", p)
+				}
+			}
+			pArgs = append(pArgs, "pull", "-q")
+			pArgs = append(pArgs, svcs...)
+			fmt.Printf("Pulling %d upstream images in parallel with local builds...\n", len(svcs))
+			cmd := exec.Command("docker", pArgs...)
+			cmd.Dir = root
+			var buf bytes.Buffer
+			cmd.Stdout = &buf
+			cmd.Stderr = &buf
+			if err := cmd.Run(); err != nil {
+				fmt.Print(buf.String())
+				pullCh <- fmt.Errorf("docker compose pull: %w", err)
+				return
+			}
+			pullCh <- nil
+		}()
 
-	if err := ensureLocalOSCRATImages(root, env, activeProfiles, *dryRun); err != nil {
-		return err
+		var buildErr error
+		if exec.Command("docker", "image", "inspect", "crakit:local").Run() != nil {
+			if err := runCmd(root, false, []string{"DOCKER_BUILDKIT=0"}, "docker", "build", "-t", "crakit:local", "."); err != nil {
+				buildErr = err
+			}
+		}
+		if buildErr == nil {
+			var src string
+			var cleanup func()
+			var err error
+			src, cleanup, err = ensureLocalOSCRATImages(root, env, activeProfiles, false)
+			oscratSrc = src
+			oscratCleanup = cleanup
+			if err != nil {
+				buildErr = err
+			}
+		}
+		pullErr := <-pullCh
+		if pullErr != nil {
+			return pullErr
+		}
+		if buildErr != nil {
+			return buildErr
+		}
+
+		if _, err := os.Stat(filepath.Join(root, "secrets", "tls", "tls.crt")); os.IsNotExist(err) {
+			if err := runCmd(root, false, nil, "docker", "compose", "--profile", "local-ca", "up", "-d", "step-ca"); err != nil {
+				return err
+			}
+			if err := RunBootstrapTLS(root); err != nil {
+				return err
+			}
+		}
 	}
 
 	dcArgs := []string{"compose"}
@@ -772,6 +987,9 @@ func RunSetup(root string, args []string) error {
 			}
 		}
 	}
+	if err := ensureOSCRATSchema(root, oscratSrc, env, *dryRun); err != nil {
+		fmt.Printf("WARN: OSCRAT schema migration failed (%v).\n", err)
+	}
 	if *dryRun {
 		fmt.Println("[dry-run] crakit render")
 		fmt.Println("[dry-run] crakit bootstrap-dtrack")
@@ -790,9 +1008,15 @@ func RunSetup(root string, args []string) error {
 				!strings.Contains(msg, "HTTP 503") &&
 				!strings.Contains(msg, "HTTP 504") &&
 				!strings.Contains(msg, "HTTP 404") {
+				fmt.Printf("WARN: Dependency-Track bootstrap stopped (%v).\n", err)
 				break
 			}
-			time.Sleep(5 * time.Second)
+			if i == 0 || (i+1)%6 == 0 {
+				fmt.Printf("Waiting for Dependency-Track (%d/36): %v\n", i+1, err)
+			}
+			if i < 35 {
+				time.Sleep(5 * time.Second)
+			}
 		}
 	}
 	if provisionDTrackAPIKey(root, domain, *dryRun) && !*dryRun {
@@ -904,7 +1128,9 @@ func RunProductAdd(root string, args []string) error {
 	}
 	client := httpClientWithCA(root)
 
-	if keyBytes, err := os.ReadFile(filepath.Join(root, "secrets", "dtrack-metrics.key")); err == nil && strings.TrimSpace(string(keyBytes)) != "" {
+	if keyBytes, err := os.ReadFile(filepath.Join(root, "secrets", "dtrack-metrics.key")); err != nil {
+		fmt.Printf("SKIP: could not read secrets/dtrack-metrics.key (%v); run with sudo if root-owned.\n", err)
+	} else if strings.TrimSpace(string(keyBytes)) != "" {
 		body, _ := json.Marshal(map[string]any{"name": slug, "description": displayName, "active": true})
 		req, _ := http.NewRequest(http.MethodPut, "https://sbom-api."+domain+"/api/v1/project", bytes.NewReader(body))
 		req.Header.Set("X-Api-Key", strings.TrimSpace(string(keyBytes)))

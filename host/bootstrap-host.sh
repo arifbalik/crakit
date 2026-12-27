@@ -224,6 +224,17 @@ if [ "$HOST_ONLY" != "true" ] && ! command -v crakit >/dev/null 2>&1 && ! comman
   apt-get install -y --no-install-recommends golang-go
 fi
 
+if ! systemd-detect-virt --container --quiet 2>/dev/null && [ -z "$(swapon --show --noheadings 2>/dev/null || true)" ]; then
+  AVAIL_KB=$(df -Pk / | awk 'NR==2 {print $4}')
+  if [ "${AVAIL_KB:-0}" -ge 20971520 ] && [ ! -e /swapfile ]; then
+    echo "Configuring 4 GiB swapfile..."
+    (fallocate -l 4G /swapfile || dd if=/dev/zero of=/swapfile bs=1M count=4096 status=none) && \
+      chmod 0600 /swapfile && mkswap /swapfile >/dev/null && swapon /swapfile && \
+      { grep -q '^/swapfile ' /etc/fstab || echo '/swapfile none swap sw 0 0' >> /etc/fstab; } || \
+      echo "WARN: Could not enable /swapfile." >&2
+  fi
+fi
+
 echo "Enabling AppArmor..."
 systemctl enable --now apparmor
 

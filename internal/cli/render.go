@@ -129,6 +129,9 @@ func RenderGrafanaHub(root, tmplPath, outPath string) error {
 	if err := os.WriteFile(outPath, append(rendered, '\n'), 0o644); err != nil {
 		return err
 	}
+	if err := os.Chmod(outPath, 0o644); err != nil {
+		return err
+	}
 	fmt.Printf("updated %s for domain=%s (%d cards)\n", outPath, domain, len(links))
 	return nil
 }
@@ -174,7 +177,11 @@ func RunRenderAll(root string) error {
 		}
 		out := strings.ReplaceAll(string(raw), "${CRA_DOMAIN}", domain)
 		out = strings.ReplaceAll(out, "${SSO_MIDDLEWARE}", ssoMw)
-		if err := os.WriteFile(filepath.Join(root, pair[1]), []byte(out), 0o644); err != nil {
+		outPath := filepath.Join(root, pair[1])
+		if err := os.WriteFile(outPath, []byte(out), 0o644); err != nil {
+			return err
+		}
+		if err := os.Chmod(outPath, 0o644); err != nil {
 			return err
 		}
 		fmt.Printf("Rendered %s (CRA_DOMAIN=%s)\n", pair[1], domain)

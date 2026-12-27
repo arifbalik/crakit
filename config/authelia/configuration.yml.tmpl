@@ -1,0 +1,60 @@
+# Rendered to config/authelia/configuration.yml by ./crakit render
+theme: dark
+
+server:
+  address: "tcp://0.0.0.0:9091"
+
+log:
+  level: info
+
+totp:
+  issuer: "${CRA_DOMAIN}"
+
+authentication_backend:
+  file:
+    path: /run/secrets/authelia_users
+
+access_control:
+  default_policy: one_factor
+  rules:
+    - domain: "ota-ddi.${CRA_DOMAIN}"
+      policy: bypass
+    - domain: "ingest.${CRA_DOMAIN}"
+      policy: bypass
+    - domain: "sbom-api.${CRA_DOMAIN}"
+      policy: bypass
+    - domain: "git.${CRA_DOMAIN}"
+      resources:
+        - "^/.*\\.git(/|$)"
+        - "^/api(/|$)"
+      policy: bypass
+
+identity_providers:
+  oidc:
+    clients:
+      - client_id: "dtrack"
+        client_name: "Dependency-Track"
+        public: true
+        authorization_policy: one_factor
+        redirect_uris:
+          - "https://sbom.${CRA_DOMAIN}/static/oidc-callback.html"
+        scopes:
+          - openid
+          - profile
+          - email
+          - groups
+        userinfo_signed_response_alg: none
+
+session:
+  cookies:
+    - domain: "${CRA_DOMAIN}"
+      authelia_url: "https://auth.${CRA_DOMAIN}"
+      default_redirection_url: "https://${CRA_DOMAIN}"
+
+storage:
+  local:
+    path: /data/db.sqlite3
+
+notifier:
+  filesystem:
+    filename: /data/notification.txt

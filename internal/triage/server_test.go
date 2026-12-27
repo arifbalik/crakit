@@ -268,6 +268,73 @@ func TestOscratAdapterAndReleaseIngest(t *testing.T) {
 	}
 }
 
+func TestReleaseIngestHawkbitAppType(t *testing.T) {
+	var gotSMType, gotDSType string
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/rest/v1/softwaremodules":
+			var body []map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if len(body) > 0 {
+				gotSMType, _ = body[0]["type"].(string)
+			}
+			w.WriteHeader(201)
+			_, _ = w.Write([]byte(`[{"id":7}]`))
+		case "/rest/v1/softwaremodules/7/artifacts":
+			w.WriteHeader(201)
+		case "/rest/v1/distributionsets":
+			var body []map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if len(body) > 0 {
+				gotDSType, _ = body[0]["type"].(string)
+			}
+			w.WriteHeader(201)
+		default:
+			w.WriteHeader(200)
+		}
+	}))
+	defer backend.Close()
+
+	srv := newTestServer(t, Config{
+		IngestToken:     "tok-app",
+		HawkbitURL:      backend.URL,
+		HawkbitUser:     "admin",
+		HawkbitPassword: "pw",
+	})
+	defer srv.Close()
+
+	post := func(hbType string) *http.Response {
+		var buf bytes.Buffer
+		mw := multipart.NewWriter(&buf)
+		_ = mw.WriteField("product", "esp32-smart-plug")
+		_ = mw.WriteField("version", "1.2.0")
+		if hbType != "" {
+			_ = mw.WriteField("hawkbit_type", hbType)
+		}
+		fw, _ := mw.CreateFormFile("firmware", "zephyr.signed.bin")
+		_, _ = fw.Write([]byte("BIN"))
+		_ = mw.Close()
+		req, _ := http.NewRequest(http.MethodPost, srv.URL+"/v1/release", bytes.NewReader(buf.Bytes()))
+		req.Header.Set("Content-Type", mw.FormDataContentType())
+		req.Header.Set("Authorization", "Bearer tok-app")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("post failed: %v", err)
+		}
+		return resp
+	}
+
+	if resp := post("bogus"); resp.StatusCode != 400 {
+		t.Fatalf("expected 400 for invalid hawkbit_type, got %d", resp.StatusCode)
+	}
+	if resp := post("app"); resp.StatusCode != 201 {
+		t.Fatalf("expected 201 for hawkbit_type=app, got %d", resp.StatusCode)
+	}
+	if gotSMType != "application" || gotDSType != "app" {
+		t.Fatalf("expected application/app, got %q/%q", gotSMType, gotDSType)
+	}
+}
+
 func TestDTrackWebhookTokenAuthAndFallbackPURL(t *testing.T) {
 	srv := newTestServer(t, Config{WebhookSecret: testSecret})
 	defer srv.Close()

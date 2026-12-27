@@ -1508,9 +1508,13 @@ func ingestSeaweedFS(cfg Config, product, version string, files []uploadedFile) 
 	return results
 }
 
-func ingestHawkbit(cfg Config, product, version, vendor string, fw uploadedFile) string {
+func ingestHawkbit(cfg Config, product, version, vendor, hawkbitType string, fw uploadedFile) string {
 	if cfg.HawkbitURL == "" || cfg.HawkbitUser == "" || cfg.HawkbitPassword == "" {
 		return "skipped_not_configured"
+	}
+	smType, dsType, smSuffix := "os", "os", "-os"
+	if hawkbitType == "app" || hawkbitType == "application" {
+		smType, dsType, smSuffix = "application", "app", "-app"
 	}
 	base := strings.TrimRight(cfg.HawkbitURL, "/")
 	auth := "Basic " + base64.StdEncoding.EncodeToString([]byte(cfg.HawkbitUser+":"+cfg.HawkbitPassword))
@@ -1531,7 +1535,7 @@ func ingestHawkbit(cfg Config, product, version, vendor string, fw uploadedFile)
 	}
 
 	smBody, _ := json.Marshal([]map[string]any{{
-		"name": product + "-os", "version": version, "type": "os", "vendor": vendor,
+		"name": product + smSuffix, "version": version, "type": smType, "vendor": vendor,
 		"description": "CI ingest " + version,
 	}})
 	code, raw, err := post("/rest/v1/softwaremodules", smBody, "application/json")
@@ -1571,7 +1575,7 @@ func ingestHawkbit(cfg Config, product, version, vendor string, fw uploadedFile)
 	}
 
 	dsBody, _ := json.Marshal([]map[string]any{{
-		"name": product + "-release", "version": version, "type": "os",
+		"name": product + "-release", "version": version, "type": dsType,
 		"description": "CI ingest " + version,
 		"modules":     []map[string]int64{{"id": smID}},
 	}})
@@ -1902,6 +1906,11 @@ func newHandlerWithClient(cfg Config, store *Store, oscrat *OscratClient) http.H
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid or missing version"})
 			return
 		}
+		hawkbitType := fields["hawkbit_type"]
+		if hawkbitType != "" && hawkbitType != "os" && hawkbitType != "app" && hawkbitType != "application" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid hawkbit_type"})
+			return
+		}
 		if len(files) == 0 {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "at least one file is required"})
 			return
@@ -1915,7 +1924,7 @@ func newHandlerWithClient(cfg Config, store *Store, oscrat *OscratClient) http.H
 		}
 		for _, f := range files {
 			if f.field == "firmware" {
-				results["hawkbit"] = ingestHawkbit(cfg, product, version, vendor, f)
+				results["hawkbit"] = ingestHawkbit(cfg, product, version, vendor, hawkbitType, f)
 				break
 			}
 		}

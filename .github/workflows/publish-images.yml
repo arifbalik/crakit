@@ -324,11 +324,11 @@ jobs:
         include:
           - component: update-server
             image_name: hawkbit-update-server
-            ref: a717cb5f9af6d7e0782bc52606b78b71db27d4b4
-            app_version: "1.0.4"
+            ref: 83713a5ab2ea0626f0bafedf162a86f72b472139
+            app_version: "1.2.2"
             module: hawkbit-monolith/hawkbit-update-server
-            java_version: "21"
-            jre_image: eclipse-temurin:21.0.10_7-jre-alpine
+            java_version: "25"
+            jre_image: eclipse-temurin:25.0.5.1_2-jre-alpine
             setup_node: false
           - component: ui
             image_name: hawkbit-ui

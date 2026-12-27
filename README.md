@@ -148,10 +148,9 @@ container). Everything else is opt-in via `--profile`:
 | Service | Address | What it does |
 | :--- | :--- | :--- |
 | Traefik | ports 80 and 443 | TLS termination, security headers, and per-app network isolation |
-| Grafana | `https://<domain>`, `https://grafana.<domain>` | Home dashboard with per-product CVE table and service health |
-| Prometheus + `crakit-exporter` | internal (`obs_internal`) | Scrapes live metrics from Dependency-Track, hawkBit, triage, and host |
 | OSCRAT (+ `oscrat-db`) | `https://oscrat.<domain>` | CRA technical file (Annex VII), risk workflow, and VEX triage |
 | Dependency-Track (+ `dtrack-db`) | `https://sbom.<domain>`, `https://sbom-api.<domain>` | SBOM ingestion, CVE/KEV/OSV scanning, and policy checks (`5.2.3`, embedded Postgres queues) |
+| `crakit-exporter` | internal (`obs_internal`) | Exports live CRA metrics from Dependency-Track, hawkBit, and triage for Prometheus |
 | SeaweedFS S3 | internal (`archive_internal`) | Internal-only release, SBOM, and signature archive |
 | `triage-bridge` (`crakit serve`) | `https://ingest.<domain>/v1/release`, `https://sign.<domain>/v1/sign` | CI release ingest, generic signing proxy, DT webhooks, Art. 14 drafts, and OSCRAT sync |
 
@@ -165,8 +164,8 @@ container). Everything else is opt-in via `--profile`:
 | `gitlab` | GitLab CE, GitLab Runner | `git` | Self-hosted GitLab CE + runner (conflicts with `gitea`; `gitlab-ce` is `linux/amd64` only; mounts `docker.sock`) |
 | `oscrat-worker` | `oscrat-jobrunner` | internal (`oscrat_internal`) | Background `syft`/`grype`/`oscap-report` scanner worker |
 | `local-ca` | `step-ca` | internal (`ca_internal`) | Local CA for lab and air-gapped TLS certificates |
-| `sso` | Authelia | `auth` | SSO portal (`admin` / `secrets/sso-admin.pass`): ForwardAuth + OIDC |
-| `observability` | VictoriaMetrics, VictoriaLogs | internal (`obs_internal`) | Long-term metrics and log retention |
+| `sso` | Authelia | `auth` | SSO portal (`admin` / `secrets/sso-admin.pass`): ForwardAuth (Grafana, Gitea) + OIDC (Dependency-Track, hawkBit) |
+| `observability` | Prometheus, Grafana, VictoriaMetrics, VictoriaLogs | `grafana` (plus internal `obs_internal`) | Dashboards, live scraping, and long-term metrics/log retention |
 | `vpn` | Headscale | `vpn` | Self-hosted WireGuard mesh for remote ops and external runners |
 | `backup` | Restic | internal (`backup_egress`) | Encrypted off-box backups via `host/backup.sh` |
 

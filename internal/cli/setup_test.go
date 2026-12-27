@@ -459,7 +459,7 @@ func TestRunLogins(t *testing.T) {
 		t.Fatal(err)
 	}
 	files := map[string]string{
-		".env":                       "CRA_DOMAIN=cra.test\nCOMPOSE_PROFILES=sso,gitlab,ota\nOSCRAT_AUTH_EMAIL=ops@cra.test\n",
+		".env":                       "CRA_DOMAIN=cra.test\nCOMPOSE_PROFILES=sso,observability,gitlab,ota\nOSCRAT_AUTH_EMAIL=ops@cra.test\n",
 		"secrets/sso-admin.pass":     "sso-pw\n",
 		"secrets/grafana-admin.pass": "graf-pw\n",
 		"secrets/dtrack-admin.pass":  "dt-pw\n",

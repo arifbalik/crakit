@@ -38,6 +38,14 @@ identity_providers:
   oidc:
     jwks:
       - key: {{ secret "/run/secrets/authelia_oidc_key" | mindent 10 "|" | msquote }}
+    claims_policies:
+      hawkbit:
+        access_token:
+          - preferred_username
+          - groups
+        id_token:
+          - preferred_username
+          - groups
     clients:
       - client_id: "dtrack"
         client_name: "Dependency-Track"
@@ -50,6 +58,27 @@ identity_providers:
           - profile
           - email
           - groups
+        userinfo_signed_response_alg: none
+      - client_id: "hawkbit"
+        client_name: "hawkBit OTA"
+        public: true
+        require_pkce: true
+        pkce_challenge_method: "S256"
+        authorization_policy: one_factor
+        claims_policy: "hawkbit"
+        access_token_signed_response_alg: "RS256"
+        redirect_uris:
+          - "https://ota-ui.${CRA_DOMAIN}/login/oauth2/code/authelia"
+        scopes:
+          - openid
+          - profile
+          - email
+          - groups
+        grant_types:
+          - authorization_code
+        response_types:
+          - code
+        token_endpoint_auth_method: "none"
         userinfo_signed_response_alg: none
 
 session:

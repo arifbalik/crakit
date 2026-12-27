@@ -161,6 +161,8 @@ secrets:
     file: ./secrets/authelia-oidc.key
   gitlab_root_password:
     file: ./secrets/gitlab-root.pass
+  cra_ca_cert:
+    file: ./secrets/tls/ca.crt
 
 services:
   # ==========================================================
@@ -200,7 +202,9 @@ services:
       edge_woodpecker:
         aliases:
           - git.${CRA_DOMAIN:-cra.local}
-      edge_hawkbit: {}
+      edge_hawkbit:
+        aliases:
+          - auth.${CRA_DOMAIN:-cra.local}
       edge_headscale: {}
       edge_authelia: {}
       triage_internal: {}
@@ -252,8 +256,26 @@ services:
       - DT_OIDC_TEAMS_CLAIM=groups
       - DT_OIDC_USER_PROVISIONING=true
       - DT_TELEMETRY_SUBMISSION_DEFAULT_ENABLED=false
+    command:
+      - /bin/sh
+      - -c
+      - |
+        if [ -s /run/secrets/cra_ca_cert ]; then
+          cp "$$JAVA_HOME/lib/security/cacerts" /tmp/cacerts &&
+          keytool -importcert -noprompt -alias cra-ca -file /run/secrets/cra_ca_cert -keystore /tmp/cacerts -storepass changeit >/dev/null &&
+          export EXTRA_JAVA_OPTIONS="$${EXTRA_JAVA_OPTIONS:-} -Djavax.net.ssl.trustStore=/tmp/cacerts -Djavax.net.ssl.trustStorePassword=changeit"
+        fi
+        exec java $${JAVA_OPTIONS} $${EXTRA_JAVA_OPTIONS} \
+          --add-opens java.base/java.util.concurrent=ALL-UNNAMED \
+          --enable-native-access=ALL-UNNAMED \
+          --sun-misc-unsafe-memory-access=allow \
+          -Djdk.http.auth.tunneling.disabledSchemes= \
+          -cp 'dependency-track-apiserver.jar:lib/*:lib-external/*' \
+          org.dependencytrack.Application \
+          -context $${CONTEXT}
     secrets:
       - dtrack_db_password
+      - cra_ca_cert
     volumes:
       - dtrack_data:/data
     # dtrack_egress enables online NVD/OSV/KEV feeds; block RFC1918/metadata via DOCKER-USER.
@@ -584,8 +606,29 @@ services:
       - SPRING_DATASOURCE_URL=jdbc:postgresql://hawkbit-db:5432/hawkbit
       - SPRING_DATASOURCE_USERNAME=hawkbit
       - SPRING_CONFIG_IMPORT=file:/run/secrets/hawkbit_properties[.properties]
+      - SSO_ENABLED=${SSO_ENABLED:-false}
+      - CRA_DOMAIN=${CRA_DOMAIN:-cra.local}
+      - HAWKBIT_SERVER_SECURITY_OAUTH2_RESOURCESERVER_ENABLED=${SSO_ENABLED:-false}
+      - HAWKBIT_SERVER_SECURITY_ALLOW_HTTP_BASIC_ON_O_AUTH_ENABLED=true
+      - HAWKBIT_SERVER_SECURITY_OAUTH2_RESOURCESERVER_JWT_CLAIM_USERNAME=preferred_username
+      - HAWKBIT_SERVER_SECURITY_OAUTH2_RESOURCESERVER_JWT_CLAIM_ROLES=groups
+    entrypoint:
+      - sh
+      - -c
+      - |
+        if [ -s /run/secrets/cra_ca_cert ]; then
+          cp "$$JAVA_HOME/lib/security/cacerts" /tmp/cacerts &&
+          keytool -importcert -noprompt -alias cra-ca -file /run/secrets/cra_ca_cert -keystore /tmp/cacerts -storepass changeit >/dev/null &&
+          export JAVA_OPTS="$${JAVA_OPTS:-} -Djavax.net.ssl.trustStore=/tmp/cacerts -Djavax.net.ssl.trustStorePassword=changeit"
+        fi
+        if [ "$${SSO_ENABLED:-false}" = "true" ]; then
+          export SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_ISSUER_URI="https://auth.$${CRA_DOMAIN:-cra.local}"
+        fi
+        exec java $${JAVA_OPTS:-} -Dspring.profiles.active=$${PROFILES} -Xms$${X_MS} -Xmx$${X_MX} -XX:MaxMetaspaceSize=$${XX_MAX_METASPACE_SIZE} -XX:MetaspaceSize=$${XX_METASPACE_SIZE} -Xss$${XSS} -XX:+Use$${GC}GC -XX:+UseStringDeduplication -XX:+UseCompressedOops -XX:+HeapDumpOnOutOfMemoryError org.springframework.boot.loader.launch.JarLauncher "$$@"
+      - --
     secrets:
       - hawkbit_properties
+      - cra_ca_cert
     volumes:
       - hawkbit_data:/app/artifactrepo
     networks: [edge_hawkbit, hawkbit_internal]
@@ -602,6 +645,31 @@ services:
       - hawkbit
     environment:
       - HAWKBIT_SERVER_MGMTURL=http://hawkbit:8080
+      - SERVER_FORWARD_HEADERS_STRATEGY=framework
+      - SSO_ENABLED=${SSO_ENABLED:-false}
+      - CRA_DOMAIN=${CRA_DOMAIN:-cra.local}
+    entrypoint:
+      - sh
+      - -c
+      - |
+        if [ -s /run/secrets/cra_ca_cert ]; then
+          cp "$$JAVA_HOME/lib/security/cacerts" /tmp/cacerts &&
+          keytool -importcert -noprompt -alias cra-ca -file /run/secrets/cra_ca_cert -keystore /tmp/cacerts -storepass changeit >/dev/null &&
+          export JAVA_OPTS="$${JAVA_OPTS:-} -Djavax.net.ssl.trustStore=/tmp/cacerts -Djavax.net.ssl.trustStorePassword=changeit"
+        fi
+        if [ "$${SSO_ENABLED:-false}" = "true" ]; then
+          export HAWKBIT_SERVER_SECURITY_OAUTH2_CLIENT_ENABLED=true
+          export SPRING_SECURITY_OAUTH2_CLIENT_PROVIDER_AUTHELIA_ISSUER_URI="https://auth.$${CRA_DOMAIN:-cra.local}"
+          export SPRING_SECURITY_OAUTH2_CLIENT_REGISTRATION_AUTHELIA_CLIENT_ID=hawkbit
+          export SPRING_SECURITY_OAUTH2_CLIENT_REGISTRATION_AUTHELIA_CLIENT_AUTHENTICATION_METHOD=none
+          export SPRING_SECURITY_OAUTH2_CLIENT_REGISTRATION_AUTHELIA_AUTHORIZATION_GRANT_TYPE=authorization_code
+          export SPRING_SECURITY_OAUTH2_CLIENT_REGISTRATION_AUTHELIA_SCOPE="openid,profile,email,groups"
+          export SPRING_SECURITY_OAUTH2_CLIENT_REGISTRATION_AUTHELIA_PROVIDER=authelia
+        fi
+        exec java $${JAVA_OPTS:-} -Dspring.profiles.active=$${PROFILES} -Xms$${X_MS} -Xmx$${X_MX} -XX:MaxMetaspaceSize=$${XX_MAX_METASPACE_SIZE} -XX:MetaspaceSize=$${XX_METASPACE_SIZE} -Xss$${XSS} -XX:+Use$${GC}GC -XX:+UseStringDeduplication -XX:+UseCompressedOops -XX:+HeapDumpOnOutOfMemoryError org.springframework.boot.loader.launch.JarLauncher "$$@"
+      - --
+    secrets:
+      - cra_ca_cert
     networks: [edge_hawkbit, hawkbit_internal]
 
   # ==========================================================
@@ -639,6 +707,7 @@ services:
     networks: [obs_internal]
 
   prometheus:
+    profiles: ["observability"]
     image: ${PROMETHEUS_IMAGE:-prom/prometheus:v3.0.1@sha256:565ee86501224ebbb98fc10b332fa54440b100469924003359edf49cbce374bd}
     <<: [*restart, *hardening]
     mem_limit: ${PROMETHEUS_MEM_LIMIT:-512m}
@@ -680,6 +749,7 @@ services:
       - traefik_edge
 
   grafana:
+    profiles: ["observability"]
     image: ${GRAFANA_IMAGE:-grafana/grafana:11.5.2@sha256:8b37a2f028f164ce7b9889e1765b9d6ee23fec80f871d156fbf436d6198d32b7}
     <<: [*restart, *hardening]
     mem_limit: ${GRAFANA_MEM_LIMIT:-512m}
@@ -737,7 +807,7 @@ services:
   # ==========================================================
   authelia:
     profiles: ["sso"]
-    image: ${AUTHELIA_IMAGE:-authelia/authelia:4.38.18@sha256:a5e6fa4b1dbdc296f80f9175157b145a0598690ec8cd4d6e105cd4498fe0c731}
+    image: ${AUTHELIA_IMAGE:-authelia/authelia:4.39.28@sha256:bd97cff4fcbf715b5ff1f9ae286afbe6033afce385302520b0368122d43a6f54}
     <<: [*restart, *hardening]
     # Bypass /app/entrypoint.sh (calls chown on :ro /config and su-exec, incompatible with cap_drop: ALL).
     entrypoint: ["/app/authelia", "--config", "/config/configuration.yml"]

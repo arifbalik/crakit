@@ -1050,9 +1050,9 @@ func RunSetup(root string, args []string) error {
 		fmt.Printf("WARN: could not ensure SeaweedFS bucket (%v).\n", err)
 	}
 	if useSSO {
-		fmt.Printf("\nSetup complete. Sign in at https://auth.%s or https://grafana.%s.\n", domain, domain)
+		fmt.Printf("\nSetup complete. Sign in at https://auth.%s or https://sbom.%s.\n", domain, domain)
 	} else {
-		fmt.Printf("\nSetup complete. Open https://grafana.%s or run 'crakit doctor'.\n", domain)
+		fmt.Printf("\nSetup complete. Open https://sbom.%s or run 'crakit doctor'.\n", domain)
 	}
 	fmt.Println("Run 'sudo crakit logins' to view service URLs and generated passwords.")
 	return nil
@@ -1347,8 +1347,10 @@ func RunLogins(root string, out io.Writer) error {
 	if hasProfile(profiles, "sso") {
 		rows = append(rows, loginRow{"Authelia (SSO)", "https://auth." + domain, "admin", readSecretValue(filepath.Join(secDir, "sso-admin.pass"))})
 	}
+	if hasProfile(profiles, "observability") {
+		rows = append(rows, loginRow{"Grafana", "https://grafana." + domain, "admin", readSecretValue(filepath.Join(secDir, "grafana-admin.pass"))})
+	}
 	rows = append(rows,
-		loginRow{"Grafana", "https://grafana." + domain, "admin", readSecretValue(filepath.Join(secDir, "grafana-admin.pass"))},
 		loginRow{"Dependency-Track", "https://sbom." + domain, "admin", readSecretValue(filepath.Join(secDir, "dtrack-admin.pass"))},
 		loginRow{"OSCRAT", "https://oscrat." + domain, oscratEmail, readSecretValue(filepath.Join(secDir, "oscrat-admin.pass"))},
 	)

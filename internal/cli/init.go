@@ -93,6 +93,7 @@ func RunInit(root string) error {
 		{"sso-admin.pass", randHex(16), 0o444},
 		{"dtrack-metrics.key", "", 0o644},
 		{"openbao-signer.token", "", 0o644},
+		{"tls/ca.crt", "", 0o444},
 	}
 	for _, s := range simpleSecrets {
 		if err := writeSecretIfMissing(sec(s.name), s.val, s.mode); err != nil {
@@ -116,8 +117,8 @@ func RunInit(root string) error {
   admin:
     displayname: "CRA Admin"
     email: "admin@cra.local"
-    groups: ["admins"]
-    # Generate a real Argon2id hash with: docker run --rm authelia/authelia:4.38.18 authelia crypto hash generate argon2
+    groups: ["admins", "TENANT_ADMIN"]
+    # Generate a real Argon2id hash with: docker run --rm authelia/authelia:4.39.28 authelia crypto hash generate argon2
     password: "$argon2id$v=19$m=65536,t=3,p=4$REPLACE_ME_WITH_REAL_HASH"
 `
 	if err := writeSecretIfMissing(sec("authelia-users.yml"), autheliaUsers, 0o444); err != nil {

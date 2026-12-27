@@ -666,30 +666,7 @@ jobs:
           sudo cp ./secrets/tls/ca.crt /usr/local/share/ca-certificates/crakit-local-ca.crt
           sudo update-ca-certificates
 
-          # Inject local step-ca root into a copy of DT v5's JVM cacerts so DT trusts Authelia OIDC
-          # while retaining default public CAs (NVD/OSV/KEV).
-          dt_image=$(grep -m1 '^DT_API_IMAGE=' .env | cut -d= -f2-)
-          test -n "$dt_image"
-          cacerts_file="$RUNNER_TEMP/dtrack-cacerts"
-          cid=$(docker create "$dt_image")
-          docker cp "${cid}:/opt/java/openjdk/lib/security/cacerts" "$cacerts_file"
-          docker rm "$cid" >/dev/null
-          chmod 0644 "$cacerts_file"
-          keytool -importcert -trustcacerts -noprompt \
-            -alias crakit-local-ca \
-            -keystore "$cacerts_file" \
-            -storepass changeit \
-            -file ./secrets/tls/ca.crt
-          chmod 0444 "$cacerts_file"
-          cat > "$RUNNER_TEMP/sso-ca.yml" <<EOF
-          services:
-            dtrack-apiserver:
-              volumes:
-                - ${cacerts_file}:/opt/java/openjdk/lib/security/cacerts:ro
-          EOF
-
-          docker compose -f docker-compose.yml -f "$RUNNER_TEMP/sso-ca.yml" \
-            --profile local-ca --profile sso up -d \
+          docker compose --profile local-ca --profile sso --profile observability up -d \
             traefik authelia grafana dtrack-db dtrack-apiserver dtrack-frontend
 
       - name: Verify Authelia ForwardAuth, OIDC discovery, and DT v5 OIDC integration

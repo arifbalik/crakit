@@ -134,7 +134,7 @@ jobs:
                 - "127.0.0.1:80:80"
                 - "127.0.0.1:443:443"
           YAML
-          crakit setup --non-interactive --domain "$CRA_DOMAIN"
+          crakit setup --non-interactive --domain "$CRA_DOMAIN" --profiles local-ca,observability
 
           # Mask generated secret values in workflow logs without printing them.
           for f in \
@@ -182,7 +182,7 @@ jobs:
           # Re-run idempotent setup if cold boot took longer than initial setup's wait window.
           if [ ! -s secrets/dtrack-metrics.key ]; then
             crakit bootstrap-dtrack || true
-            crakit setup --non-interactive --domain "$CRA_DOMAIN"
+            crakit setup --non-interactive --domain "$CRA_DOMAIN" --profiles local-ca,observability
           fi
           if [ ! -s secrets/dtrack-metrics.key ]; then
             echo "ERROR: secrets/dtrack-metrics.key is still empty after setup." >&2

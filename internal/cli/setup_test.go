@@ -1,0 +1,342 @@
+package cli
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"sync"
+	"testing"
+)
+
+type dtMockState struct {
+	mu                 sync.Mutex
+	expectedJWT        string
+	secrets            map[string]string
+	secretDescriptions map[string]string
+	secretCreateErr    int
+	secretPatchErr     int
+	secretPatchStatus  int
+	publishers         []map[string]any
+	rules              []map[string]any
+	createdRuleUUID    string
+	secretPostCount    int
+	secretPatchCount   int
+	rulePutCount       int
+	rulePostCount      int
+	lastPutRule        map[string]any
+	lastPostRule       map[string]any
+}
+
+func newDTMockServer(t *testing.T, st *dtMockState) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+st.expectedJWT {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+
+		st.mu.Lock()
+		defer st.mu.Unlock()
+
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v2/secrets":
+			st.secretPostCount++
+			if st.secretCreateErr != 0 {
+				w.WriteHeader(st.secretCreateErr)
+				return
+			}
+			var body struct {
+				Name        string `json:"name"`
+				Description string `json:"description"`
+				Value       string `json:"value"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			if _, exists := st.secrets[body.Name]; exists {
+				w.WriteHeader(http.StatusConflict)
+				return
+			}
+			st.secrets[body.Name] = body.Value
+			st.secretDescriptions[body.Name] = body.Description
+			w.WriteHeader(http.StatusCreated)
+
+		case r.Method == http.MethodPatch && strings.HasPrefix(r.URL.Path, "/api/v2/secrets/"):
+			st.secretPatchCount++
+			if st.secretPatchErr != 0 {
+				w.WriteHeader(st.secretPatchErr)
+				return
+			}
+			name := strings.TrimPrefix(r.URL.Path, "/api/v2/secrets/")
+			var body struct {
+				Value string `json:"value"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			if _, exists := st.secrets[name]; !exists {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			prev := st.secrets[name]
+			st.secrets[name] = body.Value
+			if st.secretPatchStatus != 0 {
+				w.WriteHeader(st.secretPatchStatus)
+				return
+			}
+			if prev == body.Value {
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/notification/rule":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(st.rules)
+
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/notification/publisher":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(st.publishers)
+
+		case r.Method == http.MethodPut && r.URL.Path == "/api/v1/notification/rule":
+			st.rulePutCount++
+			var body map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			st.lastPutRule = body
+			rule := map[string]any{
+				"uuid":  st.createdRuleUUID,
+				"name":  body["name"],
+				"scope": body["scope"],
+				"level": body["level"],
+			}
+			st.rules = append(st.rules, rule)
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(rule)
+
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/notification/rule":
+			st.rulePostCount++
+			var body map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			st.lastPostRule = body
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_ = json.NewEncoder(w).Encode(body)
+
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+}
+
+func writeWebhookSecretFile(t *testing.T, root, secret string) {
+	t.Helper()
+	secDir := filepath.Join(root, "secrets")
+	if err := os.MkdirAll(secDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(secDir, "triage-webhook.secret"), []byte(secret+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestProvisionDTrackWebhookV5FlowAndIdempotency(t *testing.T) {
+	root := t.TempDir()
+	const secretVal = "triage-secret-v5-abcdef"
+	const pubUUID = "11111111-2222-3333-4444-555555555555"
+	const ruleUUID = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+	writeWebhookSecretFile(t, root, secretVal)
+
+	st := &dtMockState{
+		expectedJWT:        "test-jwt-token",
+		secrets:            map[string]string{},
+		secretDescriptions: map[string]string{},
+		publishers: []map[string]any{
+			{"uuid": "00000000-0000-0000-0000-000000000001", "name": "Slack", "extensionName": "slack"},
+			{"uuid": pubUUID, "name": "Outbound Webhook", "extensionName": "webhook"},
+		},
+		createdRuleUUID: ruleUUID,
+	}
+	srv := newDTMockServer(t, st)
+	defer srv.Close()
+
+	// First run: creates secret, matches extensionName == "webhook", PUTs rule with level, POSTs exact UpdateNotificationRuleRequest.
+	provisionDTrackWebhook(srv.Client(), srv.URL, st.expectedJWT, root)
+
+	st.mu.Lock()
+	if st.secretPostCount != 1 || st.secretPatchCount != 0 {
+		t.Fatalf("expected 1 secret POST and 0 PATCH, got post=%d patch=%d", st.secretPostCount, st.secretPatchCount)
+	}
+	if st.secrets[dtrackWebhookSecretName] != secretVal {
+		t.Fatalf("secret value mismatch: got %q", st.secrets[dtrackWebhookSecretName])
+	}
+	if st.secretDescriptions[dtrackWebhookSecretName] != "crakit triage-bridge webhook token" {
+		t.Fatalf("secret description mismatch: got %q", st.secretDescriptions[dtrackWebhookSecretName])
+	}
+	if st.rulePutCount != 1 || st.rulePostCount != 1 {
+		t.Fatalf("expected 1 PUT and 1 POST rule call, got put=%d post=%d", st.rulePutCount, st.rulePostCount)
+	}
+	if st.lastPutRule["name"] != dtrackWebhookRuleName || st.lastPutRule["scope"] != "PORTFOLIO" || st.lastPutRule["level"] != "INFORMATIONAL" {
+		t.Fatalf("unexpected PUT rule payload: %#v", st.lastPutRule)
+	}
+	if _, hasOldLevel := st.lastPutRule["notificationLevel"]; hasOldLevel {
+		t.Fatalf("PUT rule payload must not use v4 notificationLevel: %#v", st.lastPutRule)
+	}
+	pubRef, _ := st.lastPutRule["publisher"].(map[string]any)
+	if pubRef["uuid"] != pubUUID {
+		t.Fatalf("expected publisher uuid %s, got %#v", pubUUID, st.lastPutRule["publisher"])
+	}
+
+	gotPost := st.lastPostRule
+	if gotPost["uuid"] != ruleUUID ||
+		gotPost["name"] != dtrackWebhookRuleName ||
+		gotPost["enabled"] != true ||
+		gotPost["notifyChildren"] != true ||
+		gotPost["logSuccessfulPublish"] != false ||
+		gotPost["scope"] != "PORTFOLIO" ||
+		gotPost["level"] != "INFORMATIONAL" {
+		t.Fatalf("unexpected POST rule payload: %#v", gotPost)
+	}
+	wantNotifyOn := []any{"NEW_VULNERABILITY", "NEW_VULNERABLE_DEPENDENCY"}
+	if !reflect.DeepEqual(gotPost["notifyOn"], wantNotifyOn) {
+		t.Fatalf("unexpected notifyOn: got %#v want %#v", gotPost["notifyOn"], wantNotifyOn)
+	}
+	pubCfgRaw, ok := gotPost["publisherConfig"].(string)
+	if !ok {
+		t.Fatalf("publisherConfig must be a JSON string, got %T", gotPost["publisherConfig"])
+	}
+	if strings.Contains(pubCfgRaw, secretVal) {
+		t.Fatalf("publisherConfig must reference secret name, not raw token: %s", pubCfgRaw)
+	}
+	var pubCfg map[string]any
+	if err := json.Unmarshal([]byte(pubCfgRaw), &pubCfg); err != nil {
+		t.Fatalf("invalid publisherConfig JSON: %v", err)
+	}
+	if pubCfg["destinationUrl"] != "http://triage-bridge:8090/webhook/dtrack" ||
+		pubCfg["authHeaderName"] != "X-Triage-Token" ||
+		pubCfg["authHeaderValue"] != dtrackWebhookSecretName {
+		t.Fatalf("unexpected publisherConfig fields: %#v", pubCfg)
+	}
+	st.mu.Unlock()
+
+	// Second run: secret POST returns 409 -> PATCH returns 304 (unchanged), rule already exists -> idempotent (no new PUT/POST).
+	provisionDTrackWebhook(srv.Client(), srv.URL, st.expectedJWT, root)
+
+	st.mu.Lock()
+	if st.secretPostCount != 2 || st.secretPatchCount != 1 {
+		t.Fatalf("expected secret 409->PATCH on re-run, got post=%d patch=%d", st.secretPostCount, st.secretPatchCount)
+	}
+	if st.rulePutCount != 1 || st.rulePostCount != 1 {
+		t.Fatalf("expected idempotent re-run not to recreate rule, got put=%d post=%d", st.rulePutCount, st.rulePostCount)
+	}
+	st.mu.Unlock()
+
+	// Third run with rotated secret: 409 -> PATCH updates secret (204), rule still idempotent.
+	const rotatedVal = "triage-secret-v5-rotated"
+	writeWebhookSecretFile(t, root, rotatedVal)
+	provisionDTrackWebhook(srv.Client(), srv.URL, st.expectedJWT, root)
+
+	st.mu.Lock()
+	if st.secretPostCount != 3 || st.secretPatchCount != 2 {
+		t.Fatalf("expected secret 409->PATCH on rotation, got post=%d patch=%d", st.secretPostCount, st.secretPatchCount)
+	}
+	if st.secrets[dtrackWebhookSecretName] != rotatedVal {
+		t.Fatalf("expected rotated secret to be updated via PATCH, got %q", st.secrets[dtrackWebhookSecretName])
+	}
+	if st.rulePutCount != 1 || st.rulePostCount != 1 {
+		t.Fatalf("expected rule calls to remain 1/1, got put=%d post=%d", st.rulePutCount, st.rulePostCount)
+	}
+	st.mu.Unlock()
+}
+
+func TestProvisionDTrackWebhook409PatchCreatesRuleAndFallbackPublisher(t *testing.T) {
+	root := t.TempDir()
+	const secretVal = "triage-secret-existing"
+	const pubUUID = "22222222-3333-4444-5555-666666666666"
+	const ruleUUID = "bbbbbbbb-cccc-dddd-eeee-ffffffffffff"
+	writeWebhookSecretFile(t, root, secretVal)
+
+	st := &dtMockState{
+		expectedJWT:        "jwt-2",
+		secrets:            map[string]string{dtrackWebhookSecretName: "old-secret"},
+		secretDescriptions: map[string]string{},
+		publishers: []map[string]any{
+			{"uuid": pubUUID, "name": "Webhook"},
+		},
+		createdRuleUUID: ruleUUID,
+	}
+	srv := newDTMockServer(t, st)
+	defer srv.Close()
+
+	provisionDTrackWebhook(srv.Client(), srv.URL, st.expectedJWT, root)
+
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.secretPostCount != 1 || st.secretPatchCount != 1 {
+		t.Fatalf("expected 409->PATCH, got post=%d patch=%d", st.secretPostCount, st.secretPatchCount)
+	}
+	if st.secrets[dtrackWebhookSecretName] != secretVal {
+		t.Fatalf("expected updated secret, got %q", st.secrets[dtrackWebhookSecretName])
+	}
+	if st.rulePutCount != 1 || st.rulePostCount != 1 {
+		t.Fatalf("expected rule creation after 409->PATCH, got put=%d post=%d", st.rulePutCount, st.rulePostCount)
+	}
+	pubRef, _ := st.lastPutRule["publisher"].(map[string]any)
+	if pubRef["uuid"] != pubUUID {
+		t.Fatalf("expected fallback publisher uuid %s, got %#v", pubUUID, st.lastPutRule["publisher"])
+	}
+}
+
+func TestProvisionDTrackWebhookAbortsOnSecretManagerFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		createErr int
+		patchErr  int
+		preSeed   bool
+	}{
+		{name: "create_500", createErr: http.StatusInternalServerError},
+		{name: "conflict_patch_500", patchErr: http.StatusInternalServerError, preSeed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			writeWebhookSecretFile(t, root, "secret-value")
+			secrets := map[string]string{}
+			if tc.preSeed {
+				secrets[dtrackWebhookSecretName] = "existing"
+			}
+			st := &dtMockState{
+				expectedJWT:        "jwt-fail",
+				secrets:            secrets,
+				secretDescriptions: map[string]string{},
+				secretCreateErr:    tc.createErr,
+				secretPatchErr:     tc.patchErr,
+				publishers: []map[string]any{
+					{"uuid": "pub-1", "name": "Webhook", "extensionName": "webhook"},
+				},
+				createdRuleUUID: "rule-should-not-exist",
+			}
+			srv := newDTMockServer(t, st)
+			defer srv.Close()
+
+			provisionDTrackWebhook(srv.Client(), srv.URL, st.expectedJWT, root)
+
+			st.mu.Lock()
+			defer st.mu.Unlock()
+			if st.rulePutCount != 0 || st.rulePostCount != 0 {
+				t.Fatalf("must not create notification rule when secret provisioning fails: put=%d post=%d", st.rulePutCount, st.rulePostCount)
+			}
+		})
+	}
+}

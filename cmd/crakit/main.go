@@ -21,6 +21,7 @@ Usage:
   crakit init                       Generate ./secrets/ and render all config templates
   crakit setup [--domain cra.local] [--profiles ota,gitlab,sso] [--non-interactive] [--dry-run]
   crakit product add <slug> [--name "Display Name"]
+  crakit logins                     Print service URLs, usernames, and generated passwords
   crakit doctor
   crakit check                      Run repo checks (shell, JSON, Compose, go vet/test, hygiene)
   crakit clean                      Remove built binary and rendered config files
@@ -78,6 +79,8 @@ func main() {
 			os.Exit(2)
 		}
 		err = cli.RunProductAdd(root, args[1:])
+	case "logins":
+		err = cli.RunLogins(root, os.Stdout)
 	case "doctor":
 		os.Exit(cli.RunDoctor(root))
 	case "check":

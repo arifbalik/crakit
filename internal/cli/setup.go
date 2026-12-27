@@ -24,6 +24,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"text/tabwriter"
 	"time"
 )
 
@@ -1044,10 +1045,11 @@ func RunSetup(root string, args []string) error {
 		fmt.Printf("WARN: could not ensure SeaweedFS bucket (%v).\n", err)
 	}
 	if useSSO {
-		fmt.Printf("\nSetup complete. Sign in once at https://auth.%s (user: admin, pass: secrets/sso-admin.pass) or open https://%s.\n", domain, domain)
+		fmt.Printf("\nSetup complete. Sign in at https://auth.%s or https://grafana.%s.\n", domain, domain)
 	} else {
-		fmt.Printf("\nSetup complete. Open https://%s (Grafana hub) or run 'crakit doctor'.\n", domain)
+		fmt.Printf("\nSetup complete. Open https://grafana.%s or run 'crakit doctor'.\n", domain)
 	}
+	fmt.Println("Run 'sudo crakit logins' to view service URLs and generated passwords.")
 	return nil
 }
 
@@ -1277,4 +1279,79 @@ func RunDoctor(root string) int {
 		return 1
 	}
 	return 0
+}
+
+func readSecretValue(path string) string {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return "(missing)"
+	}
+	val := strings.TrimSpace(string(raw))
+	if val == "" {
+		return "(empty)"
+	}
+	return val
+}
+
+func readHawkbitAdminPass(path string) string {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return "(missing)"
+	}
+	for _, line := range strings.Split(string(raw), "\n") {
+		if k, v, ok := strings.Cut(strings.TrimSpace(line), "="); ok && strings.TrimSpace(k) == "hawkbit.security.user.admin.password" {
+			pw := strings.TrimPrefix(strings.TrimSpace(v), "{noop}")
+			if pw == "" {
+				return "(empty)"
+			}
+			return pw
+		}
+	}
+	return "(missing)"
+}
+
+func RunLogins(root string, out io.Writer) error {
+	secDir := filepath.Join(root, "secrets")
+	if _, err := os.ReadDir(secDir); err != nil {
+		return fmt.Errorf("cannot read %s (%w); run with sudo if root-owned", secDir, err)
+	}
+	env := LoadEnv(filepath.Join(root, ".env"))
+	domain := strings.TrimSpace(env["CRA_DOMAIN"])
+	if domain == "" {
+		domain = "cra.local"
+	}
+	profiles := env["COMPOSE_PROFILES"]
+	oscratEmail := strings.TrimSpace(env["OSCRAT_AUTH_EMAIL"])
+	if oscratEmail == "" {
+		oscratEmail = "admin@" + domain
+	}
+
+	type loginRow struct {
+		service  string
+		url      string
+		user     string
+		password string
+	}
+	var rows []loginRow
+	if hasProfile(profiles, "sso") {
+		rows = append(rows, loginRow{"Authelia (SSO)", "https://auth." + domain, "admin", readSecretValue(filepath.Join(secDir, "sso-admin.pass"))})
+	}
+	rows = append(rows,
+		loginRow{"Grafana", "https://grafana." + domain, "admin", readSecretValue(filepath.Join(secDir, "grafana-admin.pass"))},
+		loginRow{"Dependency-Track", "https://sbom." + domain, "admin", readSecretValue(filepath.Join(secDir, "dtrack-admin.pass"))},
+		loginRow{"OSCRAT", "https://oscrat." + domain, oscratEmail, readSecretValue(filepath.Join(secDir, "oscrat-admin.pass"))},
+	)
+	if hasProfile(profiles, "gitlab") {
+		rows = append(rows, loginRow{"GitLab", "https://git." + domain, "root", readSecretValue(filepath.Join(secDir, "gitlab-root.pass"))})
+	}
+	if hasProfile(profiles, "ota") {
+		rows = append(rows, loginRow{"hawkBit", "https://ota-ui." + domain, "admin", readHawkbitAdminPass(filepath.Join(secDir, "hawkbit.properties"))})
+	}
+
+	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(tw, "SERVICE\tURL\tUSER\tPASSWORD")
+	for _, r := range rows {
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", r.service, r.url, r.user, r.password)
+	}
+	return tw.Flush()
 }

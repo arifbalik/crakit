@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -448,5 +449,48 @@ func TestRenderAllPermissionsUnderUmask077(t *testing.T) {
 		if fi.Mode().Perm() != 0o644 {
 			t.Fatalf("%s mode = %o, want 644", rel, fi.Mode().Perm())
 		}
+	}
+}
+
+func TestRunLogins(t *testing.T) {
+	root := t.TempDir()
+	sec := filepath.Join(root, "secrets")
+	if err := os.MkdirAll(sec, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]string{
+		".env":                       "CRA_DOMAIN=cra.test\nCOMPOSE_PROFILES=sso,gitlab,ota\nOSCRAT_AUTH_EMAIL=ops@cra.test\n",
+		"secrets/sso-admin.pass":     "sso-pw\n",
+		"secrets/grafana-admin.pass": "graf-pw\n",
+		"secrets/dtrack-admin.pass":  "dt-pw\n",
+		"secrets/oscrat-admin.pass":  "osc-pw\n",
+		"secrets/gitlab-root.pass":   "gl-pw\n",
+		"secrets/hawkbit.properties": "spring.datasource.password=db\nhawkbit.security.user.admin.password={noop}hb-pw\n",
+	}
+	for rel, content := range files {
+		if err := os.WriteFile(filepath.Join(root, rel), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var buf bytes.Buffer
+	if err := RunLogins(root, &buf); err != nil {
+		t.Fatalf("RunLogins failed: %v", err)
+	}
+	out := buf.String()
+	for _, want := range []string{
+		"https://auth.cra.test", "sso-pw",
+		"https://grafana.cra.test", "graf-pw",
+		"https://sbom.cra.test", "dt-pw",
+		"https://oscrat.cra.test", "ops@cra.test", "osc-pw",
+		"https://git.cra.test", "root", "gl-pw",
+		"https://ota-ui.cra.test", "hb-pw",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("missing %q in output:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "{noop}") {
+		t.Fatalf("expected {noop} stripped from hawkBit password:\n%s", out)
 	}
 }

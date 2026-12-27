@@ -369,21 +369,23 @@ jobs:
           imp = "import org.springframework.security.oauth2.jwt.Jwt;\n"
           assert imp in src, "Jwt import not found"
           src = src.replace(imp, imp + "import org.springframework.security.oauth2.jwt.JwtTypeValidator;\n", 1)
-          anchor = """    Customizer<OAuth2ResourceServerConfigurer<HttpSecurity>> defaultOAuth2ResourceServerCustomizer() {
-        return new DefaultOAuth2ResourceServerCustomizer();
-    }
-"""
+          anchor = (
+              "    Customizer<OAuth2ResourceServerConfigurer<HttpSecurity>> defaultOAuth2ResourceServerCustomizer() {\n"
+              "        return new DefaultOAuth2ResourceServerCustomizer();\n"
+              "    }\n"
+          )
           assert anchor in src, "defaultOAuth2ResourceServerCustomizer anchor not found"
-          bean = """
-    @Bean
-    @ConditionalOnProperty(prefix = "hawkbit.server.security.oauth2.resourceserver", name = "enabled")
-    @ConditionalOnMissingBean
-    JwtTypeValidator hawkbitJwtTypeValidator() {
-        final JwtTypeValidator validator = new JwtTypeValidator("JWT", "at+jwt", "application/at+jwt");
-        validator.setAllowEmpty(true);
-        return validator;
-    }
-"""
+          bean = (
+              "\n"
+              "    @Bean\n"
+              "    @ConditionalOnProperty(prefix = \"hawkbit.server.security.oauth2.resourceserver\", name = \"enabled\")\n"
+              "    @ConditionalOnMissingBean\n"
+              "    JwtTypeValidator hawkbitJwtTypeValidator() {\n"
+              "        final JwtTypeValidator validator = new JwtTypeValidator(\"JWT\", \"at+jwt\", \"application/at+jwt\");\n"
+              "        validator.setAllowEmpty(true);\n"
+              "        return validator;\n"
+              "    }\n"
+          )
           src = src.replace(anchor, anchor + bean, 1)
           p.write_text(src)
           PY

@@ -291,7 +291,7 @@ services:
   #    Stage 2 pulls pinned @sha256 Cosign-signed image from registry.
   #    For local dev builds from OSCRAT_SRC, layer docker-compose.dev.yml.
   oscrat-frontend:
-    image: ${OSCRAT_FRONTEND_IMAGE:-ghcr.io/arifbalik/oscrat-frontend:c2e4eeb@sha256:275b682353b5d047d2ef3616e52864cd85b1b4f73ddc37e8f1f64c9ce3e86907}
+    image: ${OSCRAT_FRONTEND_IMAGE:-ghcr.io/arifbalik/oscrat-frontend:c2e4eeb@sha256:f779ccbc868767eea174d15a57092b2ecfab21c47e8460b541617d12df23da77}
     <<: [*restart, *hardening]
     user: "1000:1000"
     mem_limit: ${OSCRAT_UI_MEM_LIMIT:-1g}
@@ -376,7 +376,7 @@ services:
   # ==========================================================
   oscrat-jobrunner:
     profiles: ["oscrat-worker"]
-    image: ${OSCRAT_JOBRUNNER_IMAGE:-ghcr.io/arifbalik/oscrat-jobrunner:c2e4eeb@sha256:4ea0fb61ded38123c8e41499cd8b832907564f7b7e4ae1701c0671a4a74f73ddc37e8f1f64c9ce3e86907}
+    image: ${OSCRAT_JOBRUNNER_IMAGE:-ghcr.io/arifbalik/oscrat-jobrunner:c2e4eeb@sha256:c35a16708c8a4ccb2d74a8c04cb51f5fc2045933843f03e35d816aa85fe07ffe}
     <<: [*restart, *hardening]
     cap_drop: [ALL]
     tmpfs:
@@ -563,7 +563,7 @@ services:
   # NOTE: hawkbit/hawkbit-update-server:1.0.4 is amd64/linux only (no arm64 manifest).
   hawkbit:
     profiles: ["ota"]
-    image: ${HAWKBIT_IMAGE:-hawkbit/hawkbit-update-server:1.0.4@sha256:79e3f6c813cd7eeebec1f064d29b9ae5199c8866998c4b072a1fc1347571f9e7}
+    image: ${HAWKBIT_IMAGE:-ghcr.io/arifbalik/hawkbit-update-server:1.0.4@sha256:f240adf7419411feb0336952d916b1bd910b1f56e486fed44f55d5c377cc0bf3}
     <<: [*restart, *hardening]
     mem_limit: ${HAWKBIT_MEM_LIMIT:-1g}
     cpus: ${HAWKBIT_CPUS:-2.0}
@@ -585,7 +585,7 @@ services:
   # NOTE: hawkbit/hawkbit-ui:1.2.2 is linux/amd64 only (no arm64 manifest).
   hawkbit-ui:
     profiles: ["ota"]
-    image: ${HAWKBIT_UI_IMAGE:-hawkbit/hawkbit-ui:1.2.2@sha256:cb05bfd2e25576769d2ce151527de75cc2b41ee07d19db0be07a935a195052b3}
+    image: ${HAWKBIT_UI_IMAGE:-ghcr.io/arifbalik/hawkbit-ui:1.2.2@sha256:f372a76975127ac3a41ad65204c898fd5381e4d595ab69ff19dd8d4ca4f3c624}
     <<: [*restart, *hardening]
     mem_limit: ${HAWKBIT_UI_MEM_LIMIT:-512m}
     cpus: ${HAWKBIT_UI_CPUS:-1.0}

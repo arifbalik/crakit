@@ -1,8 +1,11 @@
 ui            = false
 disable_mlock = true
+api_addr      = "http://openbao:8200"
+cluster_addr  = "http://openbao:8201"
 
-storage "file" {
-  path = "/openbao/file"
+storage "raft" {
+  path    = "/openbao/file"
+  node_id = "crakit-openbao-1"
 }
 
 listener "tcp" {

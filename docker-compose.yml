@@ -830,7 +830,7 @@ services:
     cpus: ${OPENBAO_CPUS:-0.5}
     cap_drop: [ALL]
     cap_add: [CHOWN, DAC_OVERRIDE, SETUID, SETGID]
-    command: ["server", "-config=/openbao/config/config.hcl"]
+    command: ["server"]
     volumes:
       - ./config/openbao/config.hcl:/openbao/config/config.hcl:ro
       - openbao_data:/openbao/file

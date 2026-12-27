@@ -722,6 +722,7 @@ services:
     networks: [obs_internal]
 
   crakit-exporter:
+    profiles: ["observability"]
     image: ${CRAKIT_IMAGE:-crakit:local}
     <<: [*restart, *hardening]
     user: "1000:1000"

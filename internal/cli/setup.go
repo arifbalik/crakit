@@ -1042,7 +1042,17 @@ func RunSetup(root string, args []string) error {
 		}
 	}
 	if provisionDTrackAPIKey(root, domain, *dryRun) && !*dryRun {
-		if err := runCmd(root, false, nil, "docker", "compose", "restart", "triage-bridge", "crakit-exporter"); err != nil {
+		restartArgs := []string{"compose"}
+		for _, p := range strings.Split(activeProfiles, ",") {
+			if p = strings.TrimSpace(p); p != "" {
+				restartArgs = append(restartArgs, "--profile", p)
+			}
+		}
+		restartArgs = append(restartArgs, "restart", "triage-bridge")
+		if hasProfile(activeProfiles, "observability") {
+			restartArgs = append(restartArgs, "crakit-exporter")
+		}
+		if err := runCmd(root, false, nil, "docker", restartArgs...); err != nil {
 			fmt.Printf("WARN: could not restart triage-bridge/crakit-exporter after minting Dependency-Track API key (%v).\n", err)
 		}
 	}

@@ -8,10 +8,9 @@ hardening scripts. [README.md](README.md) describes what it does and how to run 
 
 - `cmd/crakit/` and `internal/` (`cli`, `exporter`, `triage`) build a single static Go binary with zero
   external dependencies (`go.mod`), packaged in a `FROM scratch` container (`Dockerfile`).
-- `docker-compose.yml` defines `core` (Traefik, Dependency-Track, OSCRAT, SeaweedFS, Prometheus,
-  `crakit-exporter`, Grafana, `triage-bridge`) and opt-in profiles (`local-ca`, `oscrat-worker`, `ota`,
-  `gitea`, `gitlab`, `observability`, `vpn`, `sso`, `backup`). `docker-compose.dev.yml` is for local
-  OSCRAT builds.
+- `docker-compose.yml` defines `core` (Traefik, Dependency-Track, OSCRAT, SeaweedFS, `triage-bridge`)
+  and opt-in profiles (`local-ca`, `oscrat-worker`, `ota`, `signing`, `gitea`, `gitlab`, `observability`,
+  `vpn`, `sso`, `backup`). `docker-compose.dev.yml` is for local OSCRAT builds.
 - `config/` holds static configs and `.tmpl` templates rendered into gitignored runtime files by
   `crakit render`.
 - `host/` holds Debian 13 (Trixie) host hardening drop-ins, `DOCKER-USER` and `inet cra_input` firewalls,

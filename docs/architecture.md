@@ -3,7 +3,7 @@
 ## Design rule
 
 Ship a self-healing Docker Compose appliance (`core`: Traefik, Dependency-Track, OSCRAT, SeaweedFS,
-`crakit-exporter`, and `triage-bridge`) backed by pinned registry pulls, a single
+and `triage-bridge`) backed by pinned registry pulls, a single
 static Go binary (`crakit`), and per-service Docker secrets on a LUKS-encrypted Debian 13 (Trixie) host.
 Optional profiles follow the same isolation model unless noted below.
 
@@ -45,8 +45,7 @@ flowchart LR
 | GitLab CE + Runner | `gitlab`, `gitlab-runner` | `gitlab` | `edge_gitlab`, `gitlab_internal` | Conflicts with `gitea`; `gitlab-ce` is `linux/amd64`-only; runner mounts `docker.sock` |
 | OTA fleet rollout | hawkBit, `hawkbit-db`, `hawkbit-ui` | `ota` | `edge_hawkbit`, `hawkbit_internal` | Admin `ota.*` and device `ota-ddi.*`; multi-arch `amd64` and `arm64` |
 | Generic signing KMS | OpenBao (`openbao/openbao:2.7.4`) | `signing` | `signing_internal` | Isolated Transit KMS (`raft` storage, stdout audit); exposed only via `sign.*` `/v1/sign` |
-| Metrics exporter | `crakit-exporter` | `core` | `obs_internal`, `edge_*` | Exports CRA metrics from Dependency-Track, hawkBit, and triage |
-| Observability stack | Prometheus, Grafana, VictoriaMetrics, VictoriaLogs | `observability` | `obs_internal`, `edge_grafana` | Dashboards at `https://grafana.<domain>`; VictoriaMetrics/Logs internal-only |
+| Observability stack | Prometheus, `crakit-exporter`, Grafana, VictoriaMetrics, VictoriaLogs | `observability` | `obs_internal`, `edge_grafana`, `edge_*` | Dashboards at `https://grafana.<domain>`; exporter, Prometheus, and VictoriaMetrics/Logs internal-only |
 | Remote ops mesh | Headscale (BSD-3-Clause) | `vpn` | `edge_headscale` | Opt-in; metrics on `127.0.0.1:9090`; off in air-gap |
 | Single sign-on | Authelia (Apache-2.0) | `sso` | `edge_authelia` | SSO portal at `auth.*`; ForwardAuth (Grafana, Gitea) and OIDC (Dependency-Track, hawkBit) |
 | Encrypted backup | Restic + `host/backup.sh` | `backup` | `backup_egress` | Logical `pg_dump`, quiesced volumes (including `openbao_data`), `./secrets` |

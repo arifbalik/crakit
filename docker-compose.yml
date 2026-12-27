@@ -161,7 +161,7 @@ services:
 
   # 1. Reverse Proxy (MIT) — static file routing, ZERO docker.sock mount, dashboard disabled
   traefik:
-    image: ${TRAEFIK_IMAGE:-traefik:v3.7.23@sha256:ba775bcc536876fbb0e2ee9953fe5e2d6bc8e8b2c71f35ca5b6fb253e6317745}
+    image: ${TRAEFIK_IMAGE:-traefik:v3.7.23@sha256:b6dce0b5902ca369f049d44a97f4932856472682764e2572f760694a9e61c968}
     <<: [*restart, *hardening]
     mem_limit: ${TRAEFIK_MEM_LIMIT:-256m}
     cpus: ${TRAEFIK_CPUS:-1.0}
@@ -200,7 +200,7 @@ services:
   # 2. Isolated Postgres for Dependency-Track (PostgreSQL License)
   #    DT v5 moves queues, search, cache, and metrics into Postgres (4g recommended for production).
   dtrack-db:
-    image: ${POSTGRES_IMAGE:-postgres:16-alpine@sha256:a21b89cba8b1d2fde2c32d6bf5b50d540ab370ac05e93dfc63ad36a8893341ae}
+    image: ${POSTGRES_IMAGE:-postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93}
     <<: [*restart, *hardening]
     mem_limit: ${DTRACK_DB_MEM_LIMIT:-2g}
     cpus: ${DTRACK_DB_CPUS:-2.0}
@@ -266,7 +266,7 @@ services:
 
   # 4. Isolated Postgres for OSCRAT (PostgreSQL License)
   oscrat-db:
-    image: ${POSTGRES_IMAGE:-postgres:16-alpine@sha256:a21b89cba8b1d2fde2c32d6bf5b50d540ab370ac05e93dfc63ad36a8893341ae}
+    image: ${POSTGRES_IMAGE:-postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93}
     <<: [*restart, *hardening]
     mem_limit: ${OSCRAT_DB_MEM_LIMIT:-512m}
     cpus: ${OSCRAT_DB_CPUS:-1.5}
@@ -322,7 +322,7 @@ services:
   # 6. Immutable Artifact & SBOM Archive — SeaweedFS S3 (Apache-2.0)
   #    Internal-only (no Traefik route, no host port) with non-Admin S3 IAM auth.
   seaweedfs:
-    image: ${SEAWEEDFS_IMAGE:-chrislusf/seaweedfs:4.30@sha256:f63d228b53c53ea9beaa8e87d797a6684cd3b86bfced4a46f7ecd191cd2c5954}
+    image: ${SEAWEEDFS_IMAGE:-chrislusf/seaweedfs:4.30@sha256:20fb6eabf1468d3e53fb7b8bd05d929f8b01ae8ceccc2668b501176b2366940f}
     <<: [*restart, *hardening]
     mem_limit: ${SEAWEEDFS_MEM_LIMIT:-512m}
     cpus: ${SEAWEEDFS_CPUS:-1.0}
@@ -346,7 +346,7 @@ services:
   # ==========================================================
   step-ca:
     profiles: ["local-ca"]
-    image: ${STEP_CA_IMAGE:-smallstep/step-ca:0.27.5@sha256:7824ec267b93db6f81c61728f35f9e542518cef683724a73301434c8af1cff0a}
+    image: ${STEP_CA_IMAGE:-smallstep/step-ca:0.27.5@sha256:8f63def1db44ef34daa2914f38161358e87a4b14a22cf942fbbbe2f0fe73bf30}
     <<: [*restart, *hardening]
     mem_limit: ${STEP_CA_MEM_LIMIT:-256m}
     cpus: ${STEP_CA_CPUS:-0.5}
@@ -403,7 +403,7 @@ services:
   # ==========================================================
   gitea-db:
     profiles: ["gitea"]
-    image: ${POSTGRES_IMAGE:-postgres:16-alpine@sha256:a21b89cba8b1d2fde2c32d6bf5b50d540ab370ac05e93dfc63ad36a8893341ae}
+    image: ${POSTGRES_IMAGE:-postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93}
     <<: [*restart, *hardening]
     mem_limit: ${GITEA_DB_MEM_LIMIT:-512m}
     cpus: ${GITEA_DB_CPUS:-1.0}
@@ -539,7 +539,7 @@ services:
   # ==========================================================
   hawkbit-db:
     profiles: ["ota"]
-    image: ${POSTGRES_IMAGE:-postgres:16-alpine@sha256:a21b89cba8b1d2fde2c32d6bf5b50d540ab370ac05e93dfc63ad36a8893341ae}
+    image: ${POSTGRES_IMAGE:-postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93}
     <<: [*restart, *hardening]
     mem_limit: ${HAWKBIT_DB_MEM_LIMIT:-512m}
     cpus: ${HAWKBIT_DB_CPUS:-1.0}
@@ -602,7 +602,7 @@ services:
   # ==========================================================
   victoriametrics:
     profiles: ["observability"]
-    image: ${VM_IMAGE:-victoriametrics/victoria-metrics:v1.106.1@sha256:4f0a1e7175ba1835c6da1dd9debea2d6952d3349ea1ab86f2ee2915b0560c19b}
+    image: ${VM_IMAGE:-victoriametrics/victoria-metrics:v1.106.1@sha256:54b283129634239db62798fd8d92e8d8d4372a0b114e2967eb233dbb264ff53}
     <<: [*restart, *hardening]
     mem_limit: ${VM_MEM_LIMIT:-512m}
     cpus: ${VM_CPUS:-1.0}
@@ -617,7 +617,7 @@ services:
 
   victorialogs:
     profiles: ["observability"]
-    image: ${VL_IMAGE:-victoriametrics/victoria-logs:v1.0.0-victorialogs@sha256:1e071f61856bfd0757887ac7df7e03156dc138aef417ad0b7f3722f570289b97}
+    image: ${VL_IMAGE:-victoriametrics/victoria-logs:v1.0.0-victorialogs@sha256:30ae01fbc0ef51e7b929c16f17b85112e763bb8b3427d3b2bc6495df0cbad7ac}
     <<: [*restart, *hardening]
     mem_limit: ${VL_MEM_LIMIT:-512m}
     cpus: ${VL_CPUS:-1.0}
@@ -631,7 +631,7 @@ services:
     networks: [obs_internal]
 
   prometheus:
-    image: ${PROMETHEUS_IMAGE:-prom/prometheus:v3.0.1@sha256:5a754333ba5a76e7b96fadec9531e0947e50f2ee5eeb4d31a4957dbbe0a76e15}
+    image: ${PROMETHEUS_IMAGE:-prom/prometheus:v3.0.1@sha256:565ee86501224ebbb98fc10b332fa54440b100469924003359edf49cbce374bd}
     <<: [*restart, *hardening]
     mem_limit: ${PROMETHEUS_MEM_LIMIT:-512m}
     cpus: ${PROMETHEUS_CPUS:-1.0}
@@ -708,7 +708,7 @@ services:
   # ==========================================================
   headscale:
     profiles: ["vpn"]
-    image: ${HEADSCALE_IMAGE:-headscale/headscale:0.29.7@sha256:4f36e125a41713eedc98a7baa5ab6849fd8c4f769281d832997eb2e59d7ace37}
+    image: ${HEADSCALE_IMAGE:-headscale/headscale:0.29.7@sha256:11f81665e842809db9fe3006a38c56a66e968baa5abd4bac498e86445572b970}
     <<: [*restart, *hardening]
     mem_limit: ${HEADSCALE_MEM_LIMIT:-256m}
     cpus: ${HEADSCALE_CPUS:-0.5}

@@ -905,6 +905,23 @@ func RunSetup(root string, args []string) error {
 		}
 		_, _, _ = ensureLocalOSCRATImages(root, env, activeProfiles, true)
 	} else {
+		// Build crakit:local before bulk pulls so golang:1.24-alpine does not contend for TLS handshakes.
+		if exec.Command("docker", "image", "inspect", "crakit:local").Run() != nil {
+			var err error
+			for attempt := 1; attempt <= 2; attempt++ {
+				if err = runCmd(root, false, []string{"DOCKER_BUILDKIT=0"}, "docker", "build", "-t", "crakit:local", "."); err == nil {
+					break
+				}
+				if attempt < 2 {
+					fmt.Printf("WARN: crakit:local build failed (attempt %d/2): %v; retrying...\n", attempt, err)
+					time.Sleep(3 * time.Second)
+				}
+			}
+			if err != nil {
+				return err
+			}
+		}
+
 		pullCh := make(chan error, 1)
 		go func() {
 			svcs := pullableServices(root, activeProfiles, env)
@@ -920,37 +937,36 @@ func RunSetup(root string, args []string) error {
 			}
 			pArgs = append(pArgs, "pull", "-q")
 			pArgs = append(pArgs, svcs...)
-			fmt.Printf("Pulling %d upstream images in parallel with local builds...\n", len(svcs))
-			cmd := exec.Command("docker", pArgs...)
-			cmd.Dir = root
-			var buf bytes.Buffer
-			cmd.Stdout = &buf
-			cmd.Stderr = &buf
-			if err := cmd.Run(); err != nil {
+			start := time.Now()
+			fmt.Printf("Pulling %d images (parallel limit 4)...\n", len(svcs))
+			var err error
+			for attempt := 1; attempt <= 2; attempt++ {
+				cmd := exec.Command("docker", pArgs...)
+				cmd.Dir = root
+				cmd.Env = append(os.Environ(), "COMPOSE_PARALLEL_LIMIT=4")
+				var buf bytes.Buffer
+				cmd.Stdout = &buf
+				cmd.Stderr = &buf
+				if err = cmd.Run(); err == nil {
+					fmt.Printf("Pulled %d images in %s.\n", len(svcs), time.Since(start).Round(time.Second))
+					break
+				}
 				fmt.Print(buf.String())
+				if attempt < 2 {
+					fmt.Printf("WARN: docker compose pull failed (attempt %d/2); retrying...\n", attempt)
+					time.Sleep(3 * time.Second)
+				}
+			}
+			if err != nil {
 				pullCh <- fmt.Errorf("docker compose pull: %w", err)
 				return
 			}
 			pullCh <- nil
 		}()
 
-		var buildErr error
-		if exec.Command("docker", "image", "inspect", "crakit:local").Run() != nil {
-			if err := runCmd(root, false, []string{"DOCKER_BUILDKIT=0"}, "docker", "build", "-t", "crakit:local", "."); err != nil {
-				buildErr = err
-			}
-		}
-		if buildErr == nil {
-			var src string
-			var cleanup func()
-			var err error
-			src, cleanup, err = ensureLocalOSCRATImages(root, env, activeProfiles, false)
-			oscratSrc = src
-			oscratCleanup = cleanup
-			if err != nil {
-				buildErr = err
-			}
-		}
+		src, cleanup, buildErr := ensureLocalOSCRATImages(root, env, activeProfiles, false)
+		oscratSrc = src
+		oscratCleanup = cleanup
 		pullErr := <-pullCh
 		if pullErr != nil {
 			return pullErr

@@ -1,0 +1,241 @@
+# Rendered to config/traefik/dynamic.yml by ./crakit render
+# Only authenticated application routes are exposed. SeaweedFS, Prometheus,
+# VictoriaMetrics, VictoriaLogs, step-ca, and Traefik dashboard are NOT routed.
+
+tls:
+  certificates:
+    - certFile: /etc/traefik/tls/tls.crt
+      keyFile: /etc/traefik/tls/tls.key
+  stores:
+    default:
+      defaultCertificate:
+        certFile: /etc/traefik/tls/tls.crt
+        keyFile: /etc/traefik/tls/tls.key
+  options:
+    default:
+      minVersion: VersionTLS12
+      cipherSuites:
+        - TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256
+        - TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256
+        - TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384
+        - TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384
+        - TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256
+        - TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256
+
+http:
+  middlewares:
+    sec-headers:
+      headers:
+        frameDeny: true
+        contentTypeNosniff: true
+        stsSeconds: 31536000
+        stsIncludeSubdomains: true
+        stsPreload: true
+        referrerPolicy: strict-origin-when-cross-origin
+        permissionsPolicy: "camera=(), microphone=(), geolocation=(), payment=()"
+        customResponseHeaders:
+          X-XSS-Protection: "0"
+          Cross-Origin-Opener-Policy: "same-origin"
+          Cross-Origin-Resource-Policy: "same-origin"
+    # Same-site API endpoints called cross-origin by their companion UI
+    # (e.g. sbom.${CRA_DOMAIN} -> sbom-api.${CRA_DOMAIN}).
+    sec-headers-api:
+      headers:
+        frameDeny: true
+        contentTypeNosniff: true
+        stsSeconds: 31536000
+        stsIncludeSubdomains: true
+        stsPreload: true
+        referrerPolicy: strict-origin-when-cross-origin
+        permissionsPolicy: "camera=(), microphone=(), geolocation=(), payment=()"
+        customResponseHeaders:
+          X-XSS-Protection: "0"
+          Cross-Origin-Opener-Policy: "same-origin"
+          Cross-Origin-Resource-Policy: "same-site"
+    edge-ratelimit:
+      rateLimit:
+        average: 100
+        burst: 200
+        period: 1s
+    edge-bodylimit:
+      buffering:
+        maxRequestBodyBytes: 104857600 # 100 MiB (SBOM / artifact uploads)
+        retryExpression: "IsNetworkError() && Attempts() < 2"
+    # Restrict admin management UIs (e.g., hawkBit UI/API) to internal/VPN CIDRs.
+    admin-allowlist:
+      ipAllowList:
+        sourceRange:
+          - "127.0.0.1/32"
+          - "10.0.0.0/8"
+          - "172.16.0.0/12"
+          - "192.168.0.0/16"
+    # Optional ForwardAuth middleware when --profile sso (Authelia) is enabled.
+    authelia-auth:
+      forwardAuth:
+        address: "http://authelia:9091/api/authz/forward-auth"
+        trustForwardHeader: true
+        authResponseHeaders:
+          - "Remote-User"
+          - "Remote-Groups"
+          - "Remote-Name"
+          - "Remote-Email"
+
+  routers:
+    # --- core ---
+    oscrat:
+      rule: "Host(`oscrat.${CRA_DOMAIN}`)"
+      entryPoints: ["websecure"]
+      tls:
+        options: default
+      middlewares: ["sec-headers", "edge-ratelimit", "edge-bodylimit"]
+      service: "oscrat"
+
+    grafana:
+      rule: "Host(`${CRA_DOMAIN}`) || Host(`grafana.${CRA_DOMAIN}`)"
+      entryPoints: ["websecure"]
+      tls:
+        options: default
+      middlewares: ["sec-headers", "edge-ratelimit"${SSO_MIDDLEWARE}]
+      service: "grafana"
+
+    dtrack-ui:
+      rule: "Host(`sbom.${CRA_DOMAIN}`)"
+      entryPoints: ["websecure"]
+      tls:
+        options: default
+      middlewares: ["sec-headers", "edge-ratelimit"]
+      service: "dtrack-ui"
+
+    dtrack-api:
+      rule: "Host(`sbom-api.${CRA_DOMAIN}`)"
+      entryPoints: ["websecure"]
+      tls:
+        options: default
+      middlewares: ["sec-headers-api", "edge-ratelimit", "edge-bodylimit"]
+      service: "dtrack-api"
+
+    # --- optional profiles (enable routes by running matching profile) ---
+    gitea:
+      rule: "Host(`git.${CRA_DOMAIN}`)"
+      entryPoints: ["websecure"]
+      tls:
+        options: default
+      middlewares: ["sec-headers", "edge-ratelimit", "edge-bodylimit"${SSO_MIDDLEWARE}]
+      service: "gitea"
+
+    woodpecker:
+      rule: "Host(`ci.${CRA_DOMAIN}`)"
+      entryPoints: ["websecure"]
+      tls:
+        options: default
+      middlewares: ["sec-headers", "edge-ratelimit"]
+      service: "woodpecker"
+
+    # TLS-terminated gRPC endpoint for off-host Woodpecker agents (h2c backend to :9000).
+    woodpecker-grpc:
+      rule: "Host(`ci-grpc.${CRA_DOMAIN}`)"
+      entryPoints: ["websecure"]
+      tls:
+        options: default
+      service: "woodpecker-grpc"
+
+    # Split hawkBit: Management/UI restricted to admin-allowlist; DDI device API isolated on ota-ddi.*
+    hawkbit-admin:
+      rule: "Host(`ota.${CRA_DOMAIN}`)"
+      entryPoints: ["websecure"]
+      tls:
+        options: default
+      middlewares: ["sec-headers", "admin-allowlist", "edge-ratelimit", "edge-bodylimit"]
+      service: "hawkbit"
+
+    hawkbit-ddi:
+      rule: "Host(`ota-ddi.${CRA_DOMAIN}`) && PathRegexp(`^/[^/]+/controller(/|$)`)"
+      entryPoints: ["websecure"]
+      tls:
+        options: default
+      middlewares: ["sec-headers", "edge-ratelimit", "edge-bodylimit"]
+      service: "hawkbit"
+
+    hawkbit-ui:
+      rule: "Host(`ota-ui.${CRA_DOMAIN}`)"
+      entryPoints: ["websecure"]
+      tls:
+        options: default
+      middlewares: ["sec-headers", "admin-allowlist", "edge-ratelimit"]
+      service: "hawkbit-ui"
+
+    headscale:
+      rule: "Host(`vpn.${CRA_DOMAIN}`)"
+      entryPoints: ["websecure"]
+      tls:
+        options: default
+      middlewares: ["sec-headers", "edge-ratelimit"]
+      service: "headscale"
+
+    # Optional SSO portal (--profile sso)
+    authelia:
+      rule: "Host(`auth.${CRA_DOMAIN}`)"
+      entryPoints: ["websecure"]
+      tls:
+        options: default
+      middlewares: ["sec-headers", "edge-ratelimit"]
+      service: "authelia"
+
+    # Unified CI release ingest endpoint (exposes ONLY POST /v1/release; internal webhooks stay unrouted)
+    ingest:
+      rule: "Host(`ingest.${CRA_DOMAIN}`) && Path(`/v1/release`)"
+      entryPoints: ["websecure"]
+      tls:
+        options: default
+      middlewares: ["sec-headers-api", "edge-ratelimit", "edge-bodylimit"]
+      service: "triage-bridge"
+
+  services:
+    oscrat:
+      loadBalancer:
+        servers:
+          - url: "http://oscrat-frontend:4002"
+    dtrack-ui:
+      loadBalancer:
+        servers:
+          - url: "http://dtrack-frontend:8080"
+    dtrack-api:
+      loadBalancer:
+        servers:
+          - url: "http://dtrack-apiserver:8080"
+    gitea:
+      loadBalancer:
+        servers:
+          - url: "http://gitea:3000"
+    woodpecker:
+      loadBalancer:
+        servers:
+          - url: "http://woodpecker-server:8000"
+    woodpecker-grpc:
+      loadBalancer:
+        servers:
+          - url: "h2c://woodpecker-server:9000"
+    hawkbit:
+      loadBalancer:
+        servers:
+          - url: "http://hawkbit:8080"
+    headscale:
+      loadBalancer:
+        servers:
+          - url: "http://headscale:8080"
+    hawkbit-ui:
+      loadBalancer:
+        servers:
+          - url: "http://hawkbit-ui:8088"
+    grafana:
+      loadBalancer:
+        servers:
+          - url: "http://grafana:3000"
+    triage-bridge:
+      loadBalancer:
+        servers:
+          - url: "http://triage-bridge:8090"
+    authelia:
+      loadBalancer:
+        servers:
+          - url: "http://authelia:9091"

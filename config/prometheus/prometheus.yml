@@ -1,0 +1,21 @@
+global:
+  scrape_interval: 30s
+
+remote_write:
+  - url: http://victoriametrics:8428/api/v1/write
+
+scrape_configs:
+  - job_name: crakit-exporter
+    static_configs:
+      - targets: ["crakit-exporter:9108"]
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
+  - job_name: victoriametrics
+    static_configs:
+      - targets: ["victoriametrics:8428"]
+  # Uncomment when --profile ota is enabled:
+  # - job_name: hawkbit
+  #   metrics_path: /actuator/prometheus
+  #   static_configs:
+  #     - targets: ["hawkbit:8080"]

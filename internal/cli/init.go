@@ -91,6 +91,7 @@ func RunInit(root string) error {
 		{"authelia-oidc-hmac.secret", randHex(32), 0o444},
 		{"sso-admin.pass", randHex(16), 0o444},
 		{"dtrack-metrics.key", "", 0o644},
+		{"openbao-signer.token", "", 0o644},
 	}
 	for _, s := range simpleSecrets {
 		if err := writeSecretIfMissing(sec(s.name), s.val, s.mode); err != nil {

@@ -75,6 +75,9 @@ networks:
   triage_internal:
     driver: bridge
     internal: true
+  signing_internal:
+    driver: bridge
+    internal: true
   # GitLab / Runner network (intentionally has egress for CI image pulls and builds).
   gitlab_internal:
     driver: bridge
@@ -97,6 +100,7 @@ volumes:
   headscale_data:
   authelia_data:
   triage_data:
+  openbao_data:
   gitlab_config:
   gitlab_logs:
   gitlab_data:
@@ -139,6 +143,8 @@ secrets:
     file: ./secrets/grafana-admin.pass
   dtrack_metrics_key:
     file: ./secrets/dtrack-metrics.key
+  openbao_signer_token:
+    file: ./secrets/openbao-signer.token
   authelia_jwt_secret:
     file: ./secrets/authelia-jwt.secret
   authelia_session_secret:
@@ -791,6 +797,8 @@ services:
       - OSCRAT_TEAM_SLUG=${OSCRAT_TEAM_SLUG:-cra-lab}
       - OSCRAT_AUTH_EMAIL=${OSCRAT_AUTH_EMAIL:-admin@cra.local}
       - OSCRAT_AUTH_PASSWORD_FILE=/run/secrets/oscrat_admin_password
+      - OPENBAO_URL=http://openbao:8200
+      - OPENBAO_TOKEN_FILE=/run/secrets/openbao_signer_token
       - ALERT_WEBHOOK_URL=${ALERT_WEBHOOK_URL:-}
     secrets:
       - triage_webhook_secret
@@ -799,6 +807,7 @@ services:
       - seaweed_s3_config
       - hawkbit_properties
       - oscrat_admin_password
+      - openbao_signer_token
     volumes:
       - triage_data:/data
     healthcheck:
@@ -806,7 +815,31 @@ services:
       interval: 15s
       timeout: 5s
       retries: 3
-    networks: [triage_internal, edge_dtrack_api, edge_oscrat, archive_internal, edge_hawkbit]
+    networks: [triage_internal, edge_dtrack_api, edge_oscrat, archive_internal, edge_hawkbit, signing_internal]
+
+  # ==========================================================
+  # OPTIONAL PROFILE: signing — OpenBao Transit KMS (MPL-2.0)
+  # Generic firmware/artifact signing server on isolated signing_internal network.
+  # Private keys stay encrypted inside OpenBao and never leave the box.
+  # ==========================================================
+  openbao:
+    profiles: ["signing"]
+    image: ${OPENBAO_IMAGE:-openbao/openbao:2.7.4@sha256:6e7c059d654591ae0bc342e9d86d7f8e8c63ecc3353d1b7ea9087da302969908}
+    <<: [*restart, *hardening]
+    mem_limit: ${OPENBAO_MEM_LIMIT:-256m}
+    cpus: ${OPENBAO_CPUS:-0.5}
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, SETUID, SETGID]
+    command: ["server", "-config=/openbao/config/config.hcl"]
+    volumes:
+      - ./config/openbao/config.hcl:/openbao/config/config.hcl:ro
+      - openbao_data:/openbao/file
+    healthcheck:
+      test: ["CMD-SHELL", "bao status -address=http://127.0.0.1:8200 >/dev/null 2>&1; rc=$$?; [ $$rc -eq 0 ] || [ $$rc -eq 2 ]"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    networks: [signing_internal]
 
   # ==========================================================
   # OPTIONAL PROFILE: backup — Restic CLI runner (BSD-2-Clause)
@@ -841,6 +874,7 @@ services:
       - woodpecker_data:/src/woodpecker:ro
       - hawkbit_data:/src/hawkbit:ro
       - headscale_data:/src/headscale:ro
+      - openbao_data:/src/openbao:ro
       - ${CRA_DATA_DIR:-./data}/box-sbom:/src/box-sbom:ro
     entrypoint: ["restic"]
     command: ["version"]

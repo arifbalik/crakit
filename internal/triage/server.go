@@ -81,6 +81,8 @@ type Config struct {
 	HawkbitURL         string
 	HawkbitUser        string
 	HawkbitPassword    string
+	OpenBaoURL         string
+	OpenBaoToken       string
 }
 
 func loadIngestTokensFile(path string) (map[string]string, error) {
@@ -260,6 +262,8 @@ func LoadConfigFromEnv() (Config, error) {
 		HawkbitURL:         strings.TrimSpace(os.Getenv("HAWKBIT_URL")),
 		HawkbitUser:        hbUser,
 		HawkbitPassword:    hbPass,
+		OpenBaoURL:         strings.TrimSpace(os.Getenv("OPENBAO_URL")),
+		OpenBaoToken:       readOptionalFile(strings.TrimSpace(os.Getenv("OPENBAO_TOKEN_FILE"))),
 	}, nil
 }
 
@@ -1911,11 +1915,54 @@ func newHandlerWithClient(cfg Config, store *Store, oscrat *OscratClient) http.H
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid hawkbit_type"})
 			return
 		}
+		signFormat := fields["sign_format"]
+		if signFormat != "" && signFormat != "mcuboot" && signFormat != "detached" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid sign_format"})
+			return
+		}
+		signKey := fields["sign_key"]
+		if signKey == "" {
+			signKey = product
+		} else if !productRe.MatchString(signKey) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid sign_key"})
+			return
+		}
 		if len(files) == 0 {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "at least one file is required"})
 			return
 		}
 		results := map[string]any{}
+		if signFormat != "" {
+			signedAny := false
+			for i := range files {
+				if files[i].field != "firmware" {
+					continue
+				}
+				signedFW, detachedSig, sum, signErr := signFirmwareFile(cfg, signKey, version, signFormat, files[i])
+				if signErr != nil {
+					writeJSON(w, http.StatusBadGateway, map[string]string{
+						"error":  "signing_failed",
+						"detail": signErr.Error(),
+					})
+					return
+				}
+				if signedFW != nil {
+					tempPaths = append(tempPaths, signedFW.path)
+					files[i] = *signedFW
+				}
+				if detachedSig != nil {
+					tempPaths = append(tempPaths, detachedSig.path)
+					files = append(files, *detachedSig)
+				}
+				results["signing"] = sum
+				signedAny = true
+				break
+			}
+			if !signedAny {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "sign_format requires firmware file"})
+				return
+			}
+		}
 		for _, f := range files {
 			if f.field == "sbom" {
 				results["dtrack"] = ingestDTrack(cfg, product, version, f)

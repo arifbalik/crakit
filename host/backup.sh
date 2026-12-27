@@ -106,7 +106,7 @@ dump_db() {
 }
 
 # Quiesce running non-PG stateful services briefly for crash-consistent volume snapshots.
-STATEFUL_SERVICES=(dtrack-apiserver seaweedfs step-ca gitea woodpecker-server hawkbit headscale)
+STATEFUL_SERVICES=(dtrack-apiserver seaweedfs step-ca gitea woodpecker-server hawkbit headscale openbao)
 STOPPED_IDS=()
 
 cleanup() {
@@ -130,7 +130,7 @@ dump_db hawkbit-db hawkbit hawkbit
 
 echo "NOTE: Do not SIGKILL this script while services are quiesced (run 'docker compose up -d' if power is lost)."
 for svc in "${STATEFUL_SERVICES[@]}"; do
-  cid="$(docker compose --profile local-ca --profile gitea --profile ota --profile vpn ps -q "$svc" 2>/dev/null || true)"
+  cid="$(docker compose --profile local-ca --profile gitea --profile ota --profile vpn --profile signing ps -q "$svc" 2>/dev/null || true)"
   if [ -n "$cid" ]; then
     echo "Quiescing $svc ..."
     docker stop "$cid" >/dev/null
@@ -161,7 +161,7 @@ esac
 docker compose "${RESTIC_ARGS[@]}" restic backup \
   /src/pg_dumps /src/host-secrets /src/host-config /src/host-env \
   /src/seaweed /src/dtrack /src/step-ca /src/gitea /src/woodpecker \
-  /src/hawkbit /src/headscale /src/box-sbom
+  /src/hawkbit /src/headscale /src/openbao /src/box-sbom
 
 echo "Verifying Restic repository integrity (5% data subset)..."
 docker compose "${RESTIC_ARGS[@]}" restic check --read-data-subset=5%

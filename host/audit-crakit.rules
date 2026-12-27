@@ -1,0 +1,12 @@
+# auditd rules for crakit (/etc/audit/rules.d/crakit.rules)
+# Replace /opt/crakit if installed elsewhere (bootstrap-host.sh substitutes CRAKIT_DIR).
+-w /opt/crakit/secrets/ -p rwxa -k crakit_secrets
+-w /opt/crakit/.env -p rwxa -k crakit_env
+-w /opt/crakit/config/ -p wa -k crakit_config
+-w /opt/crakit/docker-compose.yml -p wa -k crakit_compose
+-w /opt/crakit/host/ -p wa -k crakit_host
+-w /etc/docker/daemon.json -p wa -k docker_config
+-w /var/run/docker.sock -p rwxa -k docker_socket
+-w /etc/crakit/ -p rwxa -k crakit_host_config
+-w /etc/systemd/system/crakit-backup.service -p wa -k crakit_backup
+-w /etc/systemd/system/crakit-firewall.service -p wa -k crakit_firewall

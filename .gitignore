@@ -1,0 +1,9 @@
+.env
+/crakit
+local/
+secrets/
+data/
+config/traefik/dynamic.yml
+config/headscale/config.yaml
+config/authelia/configuration.yml
+config/grafana/provisioning/dashboards/crakit-overview.json

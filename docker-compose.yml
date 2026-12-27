@@ -602,7 +602,7 @@ services:
   # ==========================================================
   victoriametrics:
     profiles: ["observability"]
-    image: ${VM_IMAGE:-victoriametrics/victoria-metrics:v1.106.1@sha256:54b283129634239db62798fd8d92e8d8d4372a0b114e2967eb233dbb264ff53}
+    image: ${VM_IMAGE:-victoriametrics/victoria-metrics:v1.106.1@sha256:54b283129634239db62798fd8d92e8d8d4372a0b114e72967eb233dbb264ff53}
     <<: [*restart, *hardening]
     mem_limit: ${VM_MEM_LIMIT:-512m}
     cpus: ${VM_CPUS:-1.0}

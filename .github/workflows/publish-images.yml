@@ -359,6 +359,36 @@ jobs:
         with:
           node-version: "22"
 
+      - name: Allow RFC 9068 at+jwt access tokens in Spring Security 7
+        if: matrix.component == 'update-server'
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("hawkbit-mgmt/hawkbit-mgmt-starter/src/main/java/org/eclipse/hawkbit/autoconfigure/mgmt/MgmtSecurityConfiguration.java")
+          src = p.read_text()
+          imp = "import org.springframework.security.oauth2.jwt.Jwt;\n"
+          assert imp in src, "Jwt import not found"
+          src = src.replace(imp, imp + "import org.springframework.security.oauth2.jwt.JwtTypeValidator;\n", 1)
+          anchor = """    Customizer<OAuth2ResourceServerConfigurer<HttpSecurity>> defaultOAuth2ResourceServerCustomizer() {
+        return new DefaultOAuth2ResourceServerCustomizer();
+    }
+"""
+          assert anchor in src, "defaultOAuth2ResourceServerCustomizer anchor not found"
+          bean = """
+    @Bean
+    @ConditionalOnProperty(prefix = "hawkbit.server.security.oauth2.resourceserver", name = "enabled")
+    @ConditionalOnMissingBean
+    JwtTypeValidator hawkbitJwtTypeValidator() {
+        final JwtTypeValidator validator = new JwtTypeValidator("JWT", "at+jwt", "application/at+jwt");
+        validator.setAllowEmpty(true);
+        return validator;
+    }
+"""
+          src = src.replace(anchor, anchor + bean, 1)
+          p.write_text(src)
+          PY
+          grep -n -C 4 "hawkbitJwtTypeValidator" hawkbit-mgmt/hawkbit-mgmt-starter/src/main/java/org/eclipse/hawkbit/autoconfigure/mgmt/MgmtSecurityConfiguration.java
+
       - name: Build JAR from source and extract Spring Boot layers
         env:
           MODULE: ${{ matrix.module }}

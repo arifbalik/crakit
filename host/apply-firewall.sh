@@ -12,7 +12,7 @@
 #   COMPOSE_PROJECT=crakit
 #   ALLOWED_EDGE_PORTS="80 443"
 #   ALLOW_EGRESS_CIDRS=""          # space-separated CIDRs (e.g. internal backup S3/SFTP server)
-#   ALLOW_EGRESS_DNS=""            # space-separated DNS resolver IPs (UDP/TCP 53 only)
+#   ALLOW_EGRESS_DNS=""            # space-separated DNS resolver IPs (UDP/TCP 53 only); unset = auto-detect host resolv.conf
 #   EGRESS_NETWORKS="dtrack_egress backup_egress gitlab_internal"
 #   INTERNAL_NETWORKS="edge_oscrat edge_grafana edge_dtrack_ui edge_dtrack_api edge_gitea edge_woodpecker edge_hawkbit edge_headscale edge_authelia dtrack_internal oscrat_internal archive_internal ca_internal gitea_internal hawkbit_internal obs_internal triage_internal signing_internal gitlab_internal"
 #   AIRGAP=false                   # true = block ALL outbound from egress networks
@@ -26,10 +26,34 @@ fi
 COMPOSE_PROJECT="${COMPOSE_PROJECT:-crakit}"
 ALLOWED_EDGE_PORTS="${ALLOWED_EDGE_PORTS:-80 443}"
 ALLOW_EGRESS_CIDRS="${ALLOW_EGRESS_CIDRS:-}"
-ALLOW_EGRESS_DNS="${ALLOW_EGRESS_DNS:-}"
 EGRESS_NETWORKS="${EGRESS_NETWORKS:-dtrack_egress backup_egress gitlab_internal}"
 INTERNAL_NETWORKS="${INTERNAL_NETWORKS:-edge_oscrat edge_grafana edge_dtrack_ui edge_dtrack_api edge_gitea edge_woodpecker edge_hawkbit edge_headscale edge_authelia dtrack_internal oscrat_internal archive_internal ca_internal gitea_internal hawkbit_internal obs_internal triage_internal signing_internal gitlab_internal}"
 AIRGAP="${AIRGAP:-false}"
+
+detect_host_dns() {
+  local f ns out=""
+  for f in /etc/resolv.conf /run/systemd/resolve/resolv.conf; do
+    [ -r "$f" ] || continue
+    while read -r key ns _; do
+      [ "$key" = "nameserver" ] || continue
+      case "$ns" in
+        127.*|::1|"") continue ;;
+      esac
+      if [[ "$ns" =~ ^[0-9a-fA-F:.]+$ ]]; then
+        case " $out " in
+          *" $ns "*) ;;
+          *) out="${out:+${out} }${ns}" ;;
+        esac
+      fi
+    done < "$f"
+    [ -n "$out" ] && break
+  done
+  printf '%s' "$out"
+}
+
+if [ -z "${ALLOW_EGRESS_DNS+x}" ]; then
+  ALLOW_EGRESS_DNS="$(detect_host_dns)"
+fi
 
 run_cmd() {
   if [ "$DRY_RUN" = "true" ]; then

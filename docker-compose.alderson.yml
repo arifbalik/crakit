@@ -1,0 +1,44 @@
+# Development-only shadow-mode overlay for Alderson (Apache-2.0, CPU ONNX attack detector).
+# Usage (after ./host/fetch-alderson-models.sh):
+#   docker compose -f docker-compose.yml -f docker-compose.alderson.yml --profile observability up -d --build
+#
+# Research preview: shadow mode only on internal obs_internal (no host ports, no Traefik routes,
+# no inline blocking). Keep Traefik as the edge proxy until Alderson matures past preview.
+# Pinned upstream commit: divergentlabsxyz/alderson@8049c5ab78570e7dbc3494d6b3b7855d04ff09aa
+
+services:
+  aldersond:
+    profiles: ["observability"]
+    build:
+      context: https://github.com/divergentlabsxyz/alderson.git#8049c5ab78570e7dbc3494d6b3b7855d04ff09aa
+      dockerfile: deploy/Dockerfile.rust
+    image: ${ALDERSON_IMAGE:-aldersond:dev-8049c5a}
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    mem_limit: ${ALDERSON_MEM_LIMIT:-512m}
+    cpus: ${ALDERSON_CPUS:-1.0}
+    command:
+      - --bundle
+      - /models/onnx
+      - --precision
+      - ${ALDERSON_PRECISION:-default}
+      - --threads
+      - "2"
+      - --workers
+      - "2"
+      - --http-port
+      - "8080"
+      - --grpc-port
+      - "50051"
+      - --webhook-tiers
+      - auto_block,incident_page
+      - --jsonl-output
+      - stdout
+    volumes:
+      - ${ALDERSON_MODELS_DIR:-./data/alderson-models}:/models:ro
+    networks: [obs_internal]

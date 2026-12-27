@@ -312,7 +312,7 @@ if [ ! -f /etc/crakit/firewall.env ]; then
 COMPOSE_PROJECT=crakit
 ALLOWED_EDGE_PORTS="80 443"
 ALLOW_EGRESS_CIDRS=""
-EGRESS_NETWORKS="dtrack_egress backup_egress"
+EGRESS_NETWORKS="dtrack_egress backup_egress gitlab_internal"
 AIRGAP=${AIRGAP}
 EOF
   chmod 0600 /etc/crakit/firewall.env

@@ -13,8 +13,8 @@
 #   ALLOWED_EDGE_PORTS="80 443"
 #   ALLOW_EGRESS_CIDRS=""          # space-separated CIDRs (e.g. internal backup S3/SFTP server)
 #   ALLOW_EGRESS_DNS=""            # space-separated DNS resolver IPs (UDP/TCP 53 only)
-#   EGRESS_NETWORKS="dtrack_egress backup_egress"
-#   INTERNAL_NETWORKS="edge_oscrat edge_grafana edge_dtrack_ui edge_dtrack_api edge_gitea edge_woodpecker edge_hawkbit edge_headscale edge_authelia dtrack_internal oscrat_internal archive_internal ca_internal gitea_internal hawkbit_internal obs_internal triage_internal"
+#   EGRESS_NETWORKS="dtrack_egress backup_egress gitlab_internal"
+#   INTERNAL_NETWORKS="edge_oscrat edge_grafana edge_dtrack_ui edge_dtrack_api edge_gitea edge_woodpecker edge_hawkbit edge_headscale edge_authelia dtrack_internal oscrat_internal archive_internal ca_internal gitea_internal hawkbit_internal obs_internal triage_internal gitlab_internal"
 #   AIRGAP=false                   # true = block ALL outbound from egress networks
 set -euo pipefail
 
@@ -27,8 +27,8 @@ COMPOSE_PROJECT="${COMPOSE_PROJECT:-crakit}"
 ALLOWED_EDGE_PORTS="${ALLOWED_EDGE_PORTS:-80 443}"
 ALLOW_EGRESS_CIDRS="${ALLOW_EGRESS_CIDRS:-}"
 ALLOW_EGRESS_DNS="${ALLOW_EGRESS_DNS:-}"
-EGRESS_NETWORKS="${EGRESS_NETWORKS:-dtrack_egress backup_egress}"
-INTERNAL_NETWORKS="${INTERNAL_NETWORKS:-edge_oscrat edge_grafana edge_dtrack_ui edge_dtrack_api edge_gitea edge_woodpecker edge_hawkbit edge_headscale edge_authelia dtrack_internal oscrat_internal archive_internal ca_internal gitea_internal hawkbit_internal obs_internal triage_internal}"
+EGRESS_NETWORKS="${EGRESS_NETWORKS:-dtrack_egress backup_egress gitlab_internal}"
+INTERNAL_NETWORKS="${INTERNAL_NETWORKS:-edge_oscrat edge_grafana edge_dtrack_ui edge_dtrack_api edge_gitea edge_woodpecker edge_hawkbit edge_headscale edge_authelia dtrack_internal oscrat_internal archive_internal ca_internal gitea_internal hawkbit_internal obs_internal triage_internal gitlab_internal}"
 AIRGAP="${AIRGAP:-false}"
 
 run_cmd() {

@@ -764,6 +764,14 @@ func RunSetup(root string, args []string) error {
 	if err := runCmd(root, *dryRun, nil, "docker", dcArgs...); err != nil {
 		return err
 	}
+	const fwScript = "/usr/local/sbin/crakit-apply-firewall.sh"
+	if os.Geteuid() == 0 {
+		if _, err := os.Stat(fwScript); err == nil {
+			if err := runCmd(root, *dryRun, nil, fwScript); err != nil {
+				return fmt.Errorf("apply DOCKER-USER firewall: %w", err)
+			}
+		}
+	}
 	if *dryRun {
 		fmt.Println("[dry-run] crakit render")
 		fmt.Println("[dry-run] crakit bootstrap-dtrack")

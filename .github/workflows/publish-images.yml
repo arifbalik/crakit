@@ -366,9 +366,13 @@ jobs:
           APP_VERSION: ${{ matrix.app_version }}
         run: |
           set -euo pipefail
-          mvn -B -ntp -DskipTests -Dgpg.skip=true -pl "$MODULE" -am package
+          mvn -B -ntp -DskipTests -Dgpg.skip=true -Drevision="$APP_VERSION" -pl "$MODULE" -am package
           jar_path="${MODULE}/target/${IMAGE_NAME}-${APP_VERSION}.jar"
+          if [ ! -f "$jar_path" ]; then
+            jar_path=$(find "${MODULE}/target" -maxdepth 1 -name "${IMAGE_NAME}-*.jar" ! -name '*-sources.jar' ! -name '*-javadoc.jar' ! -name '*.original' | head -n 1)
+          fi
           test -f "$jar_path"
+          echo "Using JAR: $jar_path"
           mkdir -p "${RUNNER_TEMP}/hawkbit-ctx/layers"
           java -Djarmode=tools -jar "$jar_path" extract --layers --launcher --destination "${RUNNER_TEMP}/hawkbit-ctx/layers"
           cat > "${RUNNER_TEMP}/hawkbit-ctx/Dockerfile" <<'DOCKERFILE'

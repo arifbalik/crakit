@@ -38,19 +38,31 @@ identity_providers:
   oidc:
     jwks:
       - key: {{ secret "/run/secrets/authelia_oidc_key" | mindent 10 "|" | msquote }}
+    cors:
+      endpoints:
+        - authorization
+        - token
+        - revocation
+        - userinfo
+      allowed_origins_from_client_redirect_uris: true
     claims_policies:
-      hawkbit:
-        access_token:
-          - preferred_username
-          - groups
+      cra_apps:
         id_token:
+          - preferred_username
+          - email
+          - name
+          - groups
+        access_token:
           - preferred_username
           - groups
     clients:
       - client_id: "dtrack"
         client_name: "Dependency-Track"
         public: true
+        require_pkce: true
+        pkce_challenge_method: "S256"
         authorization_policy: one_factor
+        claims_policy: "cra_apps"
         redirect_uris:
           - "https://sbom.${CRA_DOMAIN}/static/oidc-callback.html"
         scopes:
@@ -58,6 +70,11 @@ identity_providers:
           - profile
           - email
           - groups
+        grant_types:
+          - authorization_code
+        response_types:
+          - code
+        token_endpoint_auth_method: "none"
         userinfo_signed_response_alg: none
       - client_id: "hawkbit"
         client_name: "hawkBit OTA"
@@ -65,8 +82,11 @@ identity_providers:
         require_pkce: true
         pkce_challenge_method: "S256"
         authorization_policy: one_factor
-        claims_policy: "hawkbit"
+        claims_policy: "cra_apps"
         access_token_signed_response_alg: "RS256"
+        audience:
+          - "hawkbit"
+        requested_audience_mode: "implicit"
         redirect_uris:
           - "https://ota-ui.${CRA_DOMAIN}/login/oauth2/code/authelia"
         scopes:

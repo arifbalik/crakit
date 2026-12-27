@@ -651,6 +651,66 @@ func provisionDTrackWebhook(client *http.Client, apiURL, jwt, root string) {
 	}
 }
 
+func ensureDTrackOIDCAdminMapping(client *http.Client, apiURL, jwt string) {
+	doJSON := func(method, path, body string) (int, []byte) {
+		var r io.Reader
+		if body != "" {
+			r = strings.NewReader(body)
+		}
+		req, _ := http.NewRequest(method, apiURL+path, r)
+		req.Header.Set("Authorization", "Bearer "+jwt)
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			return 0, nil
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, b
+	}
+
+	var groupUUID string
+	code, body := doJSON(http.MethodPut, "/api/v1/oidc/group", `{"name":"admins"}`)
+	if code == http.StatusOK || code == http.StatusCreated {
+		var g struct {
+			UUID string `json:"uuid"`
+		}
+		_ = json.Unmarshal(body, &g)
+		groupUUID = g.UUID
+	} else {
+		_, gb := doJSON(http.MethodGet, "/api/v1/oidc/group", "")
+		var groups []struct {
+			Name string `json:"name"`
+			UUID string `json:"uuid"`
+		}
+		_ = json.Unmarshal(gb, &groups)
+		for _, g := range groups {
+			if g.Name == "admins" {
+				groupUUID = g.UUID
+				break
+			}
+		}
+	}
+	if groupUUID == "" {
+		return
+	}
+	_, tb := doJSON(http.MethodGet, "/api/v1/team", "")
+	var teams []struct {
+		Name string `json:"name"`
+		UUID string `json:"uuid"`
+	}
+	_ = json.Unmarshal(tb, &teams)
+	for _, t := range teams {
+		if t.Name == "Administrators" && t.UUID != "" {
+			payload := fmt.Sprintf(`{"team":"%s","group":"%s"}`, t.UUID, groupUUID)
+			_, _ = doJSON(http.MethodPut, "/api/v1/oidc/mapping", payload)
+			break
+		}
+	}
+}
+
 func provisionDTrackAPIKey(root, domain string, dryRun bool) bool {
 	if dryRun {
 		fmt.Println("[dry-run] would mint Dependency-Track automation API key and configure triage-bridge webhook")
@@ -675,6 +735,7 @@ func provisionDTrackAPIKey(root, domain string, dryRun bool) bool {
 	}
 
 	provisionDTrackWebhook(client, apiURL, jwt, root)
+	ensureDTrackOIDCAdminMapping(client, apiURL, jwt)
 
 	keyPath := filepath.Join(root, "secrets", "dtrack-metrics.key")
 	if b, err := os.ReadFile(keyPath); err == nil && strings.TrimSpace(string(b)) != "" {

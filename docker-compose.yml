@@ -292,6 +292,8 @@ services:
       - API_BASE_URL=https://sbom-api.${CRA_DOMAIN:-cra.local}
       - OIDC_ISSUER=https://auth.${CRA_DOMAIN:-cra.local}
       - OIDC_CLIENT_ID=dtrack
+      - OIDC_FLOW=code
+      - OIDC_SCOPE=openid profile email groups
     networks: [edge_dtrack_ui]
 
   # 4. Isolated Postgres for OSCRAT (PostgreSQL License)

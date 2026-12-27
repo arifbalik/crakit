@@ -1,0 +1,224 @@
+name: Publish Images
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - Dockerfile
+      - go.mod
+      - cmd/**
+      - internal/**
+      - .github/workflows/publish-images.yml
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      sign_on_private:
+        description: "Run keyless Cosign signing while private (publishes certificate metadata to public Rekor)"
+        type: boolean
+        default: false
+
+env:
+  OSCRAT_REPO: UnicisTech/OSCRAT
+  OSCRAT_REF: c2e4eeb89f4a9469eda259a51e4f79e1f71b1c24
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  packages: write
+  id-token: write
+
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      crakit: ${{ steps.filter.outputs.crakit }}
+      oscrat: ${{ steps.filter.outputs.oscrat }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - id: filter
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] || [ "${{ github.event_name }}" = "release" ]; then
+            echo "crakit=true" >> "$GITHUB_OUTPUT"
+            echo "oscrat=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          before="${{ github.event.before }}"
+          crakit=false
+          oscrat=false
+          if [ -z "$before" ] || [ "$before" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "${before}^{commit}" 2>/dev/null; then
+            # Fallback if previous commit is unavailable (e.g., force-push GC): inspect HEAD commit only.
+            files=$(git diff-tree --no-commit-id --name-only -r HEAD)
+          else
+            files=$(git diff --name-only "$before" "${{ github.sha }}")
+          fi
+          echo "Changed files:"
+          printf '%s\n' "$files"
+          while IFS= read -r f; do
+            [ -z "$f" ] && continue
+            case "$f" in
+              Dockerfile|go.mod|cmd/*|internal/*)
+                crakit=true
+                ;;
+              .github/workflows/publish-images.yml)
+                crakit=true
+                oscrat=true
+                ;;
+            esac
+          done <<< "$files"
+          echo "crakit=$crakit" >> "$GITHUB_OUTPUT"
+          echo "oscrat=$oscrat" >> "$GITHUB_OUTPUT"
+
+  publish-crakit:
+    needs: changes
+    if: needs.changes.outputs.crakit == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract image metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/crakit
+          tags: |
+            type=ref,event=branch
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=sha,prefix=sha-
+
+      - name: Build and push linux/amd64 image
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: linux/amd64
+          push: true
+          sbom: true
+          provenance: true
+          cache-from: type=gha,scope=crakit
+          cache-to: type=gha,mode=max,scope=crakit
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+
+      - name: Install Cosign
+        if: github.event.repository.private == false || inputs.sign_on_private == true
+        uses: sigstore/cosign-installer@v3
+
+      - name: Sign published digest with Cosign (keyless OIDC)
+        if: github.event.repository.private == false || inputs.sign_on_private == true
+        env:
+          IMAGE_DIGEST: ghcr.io/${{ github.repository_owner }}/crakit@${{ steps.build.outputs.digest }}
+        # Keyless signing logs certificate metadata to public Rekor (automatic on public repos; opt-in via sign_on_private while private).
+        run: cosign sign --yes "$IMAGE_DIGEST"
+
+  publish-oscrat:
+    needs: changes
+    if: needs.changes.outputs.oscrat == 'true'
+    name: publish-oscrat-${{ matrix.component }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - component: frontend
+            dockerfile: ./Dockerfile.frontend
+            # Empty values disable upstream Matomo telemetry; keep upstream Dockerfile unmodified (runs as node UID 1000 in Compose).
+            build_args: |-
+              NEXT_PUBLIC_MATOMO_URL=
+              NEXT_PUBLIC_MATOMO_SITE_ID=
+          - component: jobrunner
+            dockerfile: ./Dockerfile.jobrunner
+            # Upstream Dockerfile.jobrunner installs syft from anchore/syft main/install.sh (unpinned).
+            build_args: ""
+    steps:
+      - name: Checkout pinned upstream OSCRAT
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ env.OSCRAT_REPO }}
+          ref: ${{ env.OSCRAT_REF }}
+          persist-credentials: false
+
+      - name: Compute upstream short SHA
+        id: oscrat
+        run: echo "short_sha=${OSCRAT_REF:0:7}" >> "$GITHUB_OUTPUT"
+
+      - name: Patch Dockerfile.jobrunner for reliable installers and runtime tsx
+        if: matrix.component == 'jobrunner'
+        run: |
+          # Upstream pipes curl | sh without pipefail, so a transient 503 leaves syft/grype missing.
+          sed -i -E \
+            's#curl -sSfL ([^|]+) \| sh -s -- (.*)#curl -sSfL --retry 5 --retry-delay 2 --retry-all-errors \1 -o /tmp/install.sh \&\& sh /tmp/install.sh \2 \&\& rm -f /tmp/install.sh#' \
+            Dockerfile.jobrunner
+          grep -n "retry-all-errors" Dockerfile.jobrunner
+          # Upstream --prod deploy omits devDependency tsx even though CMD runs ./node_modules/.bin/tsx.
+          sed -i \
+            's#^CMD \["\./node_modules/\.bin/tsx"#RUN npm install --no-save --prefix /opt/tsx tsx@4.20.3 \&\& mkdir -p ./node_modules/.bin \&\& ln -sf /opt/tsx/node_modules/.bin/tsx ./node_modules/.bin/tsx\n\nCMD ["./node_modules/.bin/tsx"#' \
+            Dockerfile.jobrunner
+          grep -n "opt/tsx" Dockerfile.jobrunner
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract image metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/oscrat-${{ matrix.component }}
+          tags: |
+            type=raw,value=${{ steps.oscrat.outputs.short_sha }}
+            type=ref,event=branch
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=sha,prefix=sha-
+
+      - name: Build and push linux/amd64 image
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          platforms: linux/amd64
+          push: true
+          sbom: true
+          provenance: true
+          cache-from: type=gha,scope=oscrat-${{ matrix.component }}
+          cache-to: type=gha,mode=max,scope=oscrat-${{ matrix.component }}
+          build-args: ${{ matrix.build_args }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+
+      - name: Install Cosign
+        if: github.event.repository.private == false || inputs.sign_on_private == true
+        uses: sigstore/cosign-installer@v3
+
+      - name: Sign published digest with Cosign (keyless OIDC)
+        if: github.event.repository.private == false || inputs.sign_on_private == true
+        env:
+          IMAGE_DIGEST: ghcr.io/${{ github.repository_owner }}/oscrat-${{ matrix.component }}@${{ steps.build.outputs.digest }}
+        # Keyless signing logs certificate metadata to public Rekor (automatic on public repos; opt-in via sign_on_private while private).
+        run: cosign sign --yes "$IMAGE_DIGEST"

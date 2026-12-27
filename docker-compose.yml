@@ -1,0 +1,842 @@
+name: crakit
+
+x-restart: &restart
+  restart: unless-stopped
+
+x-hardening: &hardening
+  security_opt:
+    - no-new-privileges:true
+  pids_limit: 512
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "5"
+
+networks:
+  # Host-facing edge network ONLY for Traefik port publishing (80/443).
+  traefik_edge:
+    driver: bridge
+  # Explicit egress networks (remove/block via host firewall in air-gapped installs).
+  dtrack_egress:
+    driver: bridge
+  backup_egress:
+    driver: bridge
+  # Per-service proxy bridges (internal: true — zero lateral app-to-app or outbound egress).
+  edge_oscrat:
+    driver: bridge
+    internal: true
+  edge_grafana:
+    driver: bridge
+    internal: true
+  edge_dtrack_ui:
+    driver: bridge
+    internal: true
+  edge_dtrack_api:
+    driver: bridge
+    internal: true
+  edge_gitea:
+    driver: bridge
+    internal: true
+  edge_woodpecker:
+    driver: bridge
+    internal: true
+  edge_hawkbit:
+    driver: bridge
+    internal: true
+  edge_headscale:
+    driver: bridge
+    internal: true
+  edge_authelia:
+    driver: bridge
+    internal: true
+  # Strictly internal, non-routable backend networks (blast-radius isolation).
+  dtrack_internal:
+    driver: bridge
+    internal: true
+  oscrat_internal:
+    driver: bridge
+    internal: true
+  archive_internal:
+    driver: bridge
+    internal: true
+  ca_internal:
+    driver: bridge
+    internal: true
+  gitea_internal:
+    driver: bridge
+    internal: true
+  hawkbit_internal:
+    driver: bridge
+    internal: true
+  obs_internal:
+    driver: bridge
+    internal: true
+  triage_internal:
+    driver: bridge
+    internal: true
+  # GitLab / Runner network (intentionally has egress for CI image pulls and builds).
+  gitlab_internal:
+    driver: bridge
+
+volumes:
+  step_ca_data:
+  dtrack_db_data:
+  dtrack_data:
+  oscrat_db_data:
+  seaweed_data:
+  gitea_db_data:
+  gitea_data:
+  woodpecker_data:
+  hawkbit_db_data:
+  hawkbit_data:
+  prometheus_data:
+  grafana_data:
+  vm_data:
+  vl_data:
+  headscale_data:
+  authelia_data:
+  triage_data:
+  gitlab_config:
+  gitlab_logs:
+  gitlab_data:
+  gitlab_runner_config:
+
+# Per-service Docker secrets (host ./secrets/ is mode 0700; each container mounts ONLY its own secret).
+# Self-heals on reboot without manual unseal. Protect host storage with LUKS/disk encryption.
+secrets:
+  dtrack_db_password:
+    file: ./secrets/dtrack-db.pass
+  oscrat_db_password:
+    file: ./secrets/oscrat-db.pass
+  oscrat_env:
+    file: ./secrets/oscrat.env
+  oscrat_jobrunner_env:
+    file: ./secrets/oscrat-jobrunner.env
+  seaweed_s3_config:
+    file: ./secrets/seaweed-s3.json
+  gitea_db_password:
+    file: ./secrets/gitea-db.pass
+  woodpecker_agent_secret:
+    file: ./secrets/woodpecker-agent.secret
+  hawkbit_db_password:
+    file: ./secrets/hawkbit-db.pass
+  hawkbit_properties:
+    file: ./secrets/hawkbit.properties
+  step_ca_init_password:
+    file: ./secrets/step-ca-init-password
+  woodpecker_gitea_client:
+    file: ./secrets/woodpecker-gitea.client
+  woodpecker_gitea_secret:
+    file: ./secrets/woodpecker-gitea.secret
+  triage_webhook_secret:
+    file: ./secrets/triage-webhook.secret
+  ingest_token:
+    file: ./secrets/ingest.token
+  oscrat_admin_password:
+    file: ./secrets/oscrat-admin.pass
+  grafana_admin_password:
+    file: ./secrets/grafana-admin.pass
+  dtrack_metrics_key:
+    file: ./secrets/dtrack-metrics.key
+  authelia_jwt_secret:
+    file: ./secrets/authelia-jwt.secret
+  authelia_session_secret:
+    file: ./secrets/authelia-session.secret
+  authelia_storage_key:
+    file: ./secrets/authelia-storage.key
+  authelia_users:
+    file: ./secrets/authelia-users.yml
+  authelia_oidc_hmac:
+    file: ./secrets/authelia-oidc-hmac.secret
+  authelia_oidc_key:
+    file: ./secrets/authelia-oidc.key
+  gitlab_root_password:
+    file: ./secrets/gitlab-root.pass
+
+services:
+  # ==========================================================
+  # CORE PROFILE — Hardened EU CRA Wedge (Self-Healing Reboot)
+  # ==========================================================
+
+  # 1. Reverse Proxy (MIT) — static file routing, ZERO docker.sock mount, dashboard disabled
+  traefik:
+    image: ${TRAEFIK_IMAGE:-traefik:v3.7.23@sha256:ba775bcc536876fbb0e2ee9953fe5e2d6bc8e8b2c71f35ca5b6fb253e6317745}
+    <<: [*restart, *hardening]
+    mem_limit: ${TRAEFIK_MEM_LIMIT:-256m}
+    cpus: ${TRAEFIK_CPUS:-1.0}
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    # DAC_READ_SEARCH allows reading root/host-owned 0700 ./secrets/tls without granting writes.
+    cap_add: [NET_BIND_SERVICE, DAC_READ_SEARCH]
+    command:
+      - --configFile=/etc/traefik/traefik.yml
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./config/traefik/traefik.yml:/etc/traefik/traefik.yml:ro
+      - ./config/traefik/dynamic.yml:/etc/traefik/dynamic.yml:ro
+      - ./secrets/tls:/etc/traefik/tls:ro
+    networks:
+      traefik_edge: {}
+      edge_oscrat: {}
+      edge_grafana: {}
+      edge_dtrack_ui: {}
+      edge_dtrack_api:
+        aliases:
+          - auth.${CRA_DOMAIN:-cra.local}
+      edge_gitea: {}
+      edge_woodpecker:
+        aliases:
+          - git.${CRA_DOMAIN:-cra.local}
+      edge_hawkbit: {}
+      edge_headscale: {}
+      edge_authelia: {}
+      triage_internal: {}
+
+  # 2. Isolated Postgres for Dependency-Track (PostgreSQL License)
+  #    DT v5 moves queues, search, cache, and metrics into Postgres (4g recommended for production).
+  dtrack-db:
+    image: ${POSTGRES_IMAGE:-postgres:16-alpine@sha256:a21b89cba8b1d2fde2c32d6bf5b50d540ab370ac05e93dfc63ad36a8893341ae}
+    <<: [*restart, *hardening]
+    mem_limit: ${DTRACK_DB_MEM_LIMIT:-2g}
+    cpus: ${DTRACK_DB_CPUS:-2.0}
+    cap_drop: [ALL]
+    cap_add: [CHOWN, SETUID, SETGID, FOWNER, DAC_OVERRIDE]
+    environment:
+      - POSTGRES_DB=dtrack
+      - POSTGRES_USER=dtrack
+      - POSTGRES_PASSWORD_FILE=/run/secrets/dtrack_db_password
+    secrets:
+      - dtrack_db_password
+    volumes:
+      - dtrack_db_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U dtrack -d dtrack"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks: [dtrack_internal]
+
+  # 3. SBOM & CVE/KEV Engine — OWASP Dependency-Track (Apache-2.0)
+  #    v5.2.3 uses DT_* config, embedded Postgres queues, and management port :9000.
+  #    Use dependencytrack/v4-migrator if upgrading existing v4 data.
+  dtrack-apiserver:
+    image: ${DT_API_IMAGE:-dependencytrack/apiserver:5.2.3@sha256:d676e488cd25b4d4fc20c0354521ae0a647778da2c8bb81482b8959c32474535}
+    <<: [*restart, *hardening]
+    mem_limit: ${DT_API_MEM_LIMIT:-3g}
+    cpus: ${DT_API_CPUS:-3.0}
+    cap_drop: [ALL]
+    depends_on:
+      dtrack-db:
+        condition: service_healthy
+    environment:
+      - DT_DATASOURCE_URL=jdbc:postgresql://dtrack-db:5432/dtrack
+      - DT_DATASOURCE_USERNAME=dtrack
+      - DT_DATASOURCE_PASSWORD=$${file::/run/secrets/dtrack_db_password}
+      - DT_OIDC_ENABLED=${SSO_ENABLED:-false}
+      - DT_OIDC_ISSUER=https://auth.${CRA_DOMAIN:-cra.local}
+      - DT_OIDC_CLIENT_ID=dtrack
+      - DT_OIDC_USERNAME_CLAIM=preferred_username
+      - DT_OIDC_TEAMS_CLAIM=groups
+      - DT_OIDC_USER_PROVISIONING=true
+    secrets:
+      - dtrack_db_password
+    volumes:
+      - dtrack_data:/data
+    # dtrack_egress enables online NVD/OSV/KEV feeds; block RFC1918/metadata via DOCKER-USER.
+    networks: [edge_dtrack_api, dtrack_internal, dtrack_egress]
+
+  dtrack-frontend:
+    image: ${DT_UI_IMAGE:-dependencytrack/frontend:5.2.3@sha256:14520c3742eecb1cb20d76824468264db56c40ead217445ac57a558c68b2d2a3}
+    <<: [*restart, *hardening]
+    mem_limit: ${DT_UI_MEM_LIMIT:-256m}
+    cpus: ${DT_UI_CPUS:-1.0}
+    cap_drop: [ALL]
+    depends_on: [dtrack-apiserver]
+    environment:
+      - API_BASE_URL=https://sbom-api.${CRA_DOMAIN:-cra.local}
+      - OIDC_ISSUER=https://auth.${CRA_DOMAIN:-cra.local}
+      - OIDC_CLIENT_ID=dtrack
+    networks: [edge_dtrack_ui]
+
+  # 4. Isolated Postgres for OSCRAT (PostgreSQL License)
+  oscrat-db:
+    image: ${POSTGRES_IMAGE:-postgres:16-alpine@sha256:a21b89cba8b1d2fde2c32d6bf5b50d540ab370ac05e93dfc63ad36a8893341ae}
+    <<: [*restart, *hardening]
+    mem_limit: ${OSCRAT_DB_MEM_LIMIT:-512m}
+    cpus: ${OSCRAT_DB_CPUS:-1.5}
+    cap_drop: [ALL]
+    cap_add: [CHOWN, SETUID, SETGID, FOWNER, DAC_OVERRIDE]
+    environment:
+      - POSTGRES_DB=oscrat
+      - POSTGRES_USER=oscrat
+      - POSTGRES_PASSWORD_FILE=/run/secrets/oscrat_db_password
+    secrets:
+      - oscrat_db_password
+    volumes:
+      - oscrat_db_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U oscrat -d oscrat"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks: [oscrat_internal]
+
+  # 5. CRA Workflow UI — OSCRAT Frontend (Apache-2.0, Matomo disabled)
+  #    Stage 2 pulls pinned @sha256 Cosign-signed image from registry.
+  #    For local dev builds from OSCRAT_SRC, layer docker-compose.dev.yml.
+  oscrat-frontend:
+    image: ${OSCRAT_FRONTEND_IMAGE:-oscrat-frontend:local}
+    <<: [*restart, *hardening]
+    user: "1000:1000"
+    mem_limit: ${OSCRAT_UI_MEM_LIMIT:-1g}
+    cpus: ${OSCRAT_UI_CPUS:-2.0}
+    tmpfs:
+      - /tmp
+      - /app/apps/frontend/.next/cache
+    cap_drop: [ALL]
+    depends_on:
+      oscrat-db:
+        condition: service_healthy
+    entrypoint: ["/usr/local/bin/with-secrets.sh", "/run/secrets/oscrat_env"]
+    command: ["node", "apps/frontend/server.js"]
+    environment:
+      - NODE_ENV=production
+      - PORT=4002
+      - HOSTNAME=0.0.0.0
+      - APP_URL=https://oscrat.${CRA_DOMAIN:-cra.local}
+      - NEXT_PUBLIC_APP_URL=https://oscrat.${CRA_DOMAIN:-cra.local}
+      - NEXTAUTH_URL=https://oscrat.${CRA_DOMAIN:-cra.local}
+      - CONFIRM_EMAIL=false
+    secrets:
+      - oscrat_env
+    volumes:
+      - ./host/with-secrets.sh:/usr/local/bin/with-secrets.sh:ro
+    networks: [edge_oscrat, oscrat_internal]
+
+  # 6. Immutable Artifact & SBOM Archive — SeaweedFS S3 (Apache-2.0)
+  #    Internal-only (no Traefik route, no host port) with non-Admin S3 IAM auth.
+  seaweedfs:
+    image: ${SEAWEEDFS_IMAGE:-chrislusf/seaweedfs:4.30@sha256:f63d228b53c53ea9beaa8e87d797a6684cd3b86bfced4a46f7ecd191cd2c5954}
+    <<: [*restart, *hardening]
+    mem_limit: ${SEAWEEDFS_MEM_LIMIT:-512m}
+    cpus: ${SEAWEEDFS_CPUS:-1.0}
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    # Upstream /entrypoint.sh chowns /data and drops privileges via su-exec to UID 1000 (seaweed).
+    cap_add: [CHOWN, SETUID, SETGID]
+    command: "server -s3 -ip.bind=0.0.0.0 -dir=/data -s3.port=8333 -s3.config=/run/secrets/seaweed_s3_config"
+    secrets:
+      - seaweed_s3_config
+    volumes:
+      - seaweed_data:/data
+    networks: [archive_internal]
+
+  # ==========================================================
+  # OPTIONAL PROFILE: local-ca — Internal TLS CA (Apache-2.0)
+  # Default Stage 2 uses customer-supplied DNS/TLS certs in ./secrets/tls/.
+  # Enable local-ca only for dev/lab or isolated installs without a corporate CA.
+  # ==========================================================
+  step-ca:
+    profiles: ["local-ca"]
+    image: ${STEP_CA_IMAGE:-smallstep/step-ca:0.27.5@sha256:7824ec267b93db6f81c61728f35f9e542518cef683724a73301434c8af1cff0a}
+    <<: [*restart, *hardening]
+    mem_limit: ${STEP_CA_MEM_LIMIT:-256m}
+    cpus: ${STEP_CA_CPUS:-0.5}
+    cap_drop: [ALL]
+    # Upstream step-ca binary carries cap_net_bind_service file cap; required to exec with cap_drop: ALL.
+    cap_add: [NET_BIND_SERVICE]
+    healthcheck:
+      test: ["CMD-SHELL", "step ca health --ca-url https://localhost:9000 --root /home/step/certs/root_ca.crt | grep -q '^ok'"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    environment:
+      - DOCKER_STEPCA_INIT_NAME=${STEP_CA_NAME:-crakit-Internal-CA}
+      - DOCKER_STEPCA_INIT_DNS_NAMES=${STEP_CA_DNS:-ca.cra.local,step-ca,localhost}
+      - DOCKER_STEPCA_INIT_PASSWORD_FILE=/run/secrets/step_ca_init_password
+      - DOCKER_STEPCA_INIT_PROVISIONER_NAME=${STEP_CA_PROVISIONER:-admin@cra.local}
+    secrets:
+      - step_ca_init_password
+    volumes:
+      - step_ca_data:/home/step
+    networks: [ca_internal]
+
+  # ==========================================================
+  # OPTIONAL PROFILE: oscrat-worker
+  # Uses oscrat_jobrunner_env (NO NEXTAUTH_SECRET / TOKEN_ENCRYPTION_KEY).
+  # Upstream OSCRAT jobrunner still requires DATABASE_URL until queue auth is split.
+  # ==========================================================
+  oscrat-jobrunner:
+    profiles: ["oscrat-worker"]
+    image: ${OSCRAT_JOBRUNNER_IMAGE:-oscrat-jobrunner:local}
+    <<: [*restart, *hardening]
+    cap_drop: [ALL]
+    tmpfs:
+      - /tmp/jobrunner-workspace:size=2g,mode=1770
+    depends_on:
+      oscrat-db:
+        condition: service_healthy
+    entrypoint: ["/usr/local/bin/with-secrets.sh", "/run/secrets/oscrat_jobrunner_env"]
+    command: ["./node_modules/.bin/tsx", "dist/apps/jobrunner/src/index.js"]
+    environment:
+      - NODE_ENV=production
+      - JOBRUNNER_PORT=3001
+      - JOBRUNNER_WORKSPACE_ROOT=/tmp/jobrunner-workspace
+    secrets:
+      - oscrat_jobrunner_env
+    volumes:
+      - ./host/with-secrets.sh:/usr/local/bin/with-secrets.sh:ro
+    networks: [oscrat_internal]
+
+  # ==========================================================
+  # OPTIONAL PROFILE: gitea (Lightweight Git SCM + Woodpecker CI)
+  # IMPORTANT: woodpecker-agent MUST run on a separate host/VM
+  # (never co-locate docker.sock CI agents with core data/secrets).
+  # ==========================================================
+  gitea-db:
+    profiles: ["gitea"]
+    image: ${POSTGRES_IMAGE:-postgres:16-alpine@sha256:a21b89cba8b1d2fde2c32d6bf5b50d540ab370ac05e93dfc63ad36a8893341ae}
+    <<: [*restart, *hardening]
+    mem_limit: ${GITEA_DB_MEM_LIMIT:-512m}
+    cpus: ${GITEA_DB_CPUS:-1.0}
+    cap_drop: [ALL]
+    cap_add: [CHOWN, SETUID, SETGID, FOWNER, DAC_OVERRIDE]
+    environment:
+      - POSTGRES_DB=gitea
+      - POSTGRES_USER=gitea
+      - POSTGRES_PASSWORD_FILE=/run/secrets/gitea_db_password
+    secrets:
+      - gitea_db_password
+    volumes:
+      - gitea_db_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U gitea -d gitea"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks: [gitea_internal]
+
+  gitea:
+    profiles: ["gitea"]
+    image: ${GITEA_IMAGE:-gitea/gitea:1.27.3@sha256:d584940b7143982682ac4541509dd628506c2b568221e6af41e5a2ead1de4fe7}
+    <<: [*restart, *hardening]
+    mem_limit: ${GITEA_MEM_LIMIT:-1g}
+    cpus: ${GITEA_CPUS:-2.0}
+    cap_drop: [ALL]
+    cap_add: [CHOWN, SETUID, SETGID, FOWNER, DAC_OVERRIDE]
+    depends_on:
+      gitea-db:
+        condition: service_healthy
+    environment:
+      - USER_UID=1000
+      - USER_GID=1000
+      - GITEA__server__DOMAIN=git.${CRA_DOMAIN:-cra.local}
+      - GITEA__server__ROOT_URL=https://git.${CRA_DOMAIN:-cra.local}
+      - GITEA__database__DB_TYPE=postgres
+      - GITEA__database__HOST=gitea-db:5432
+      - GITEA__database__NAME=gitea
+      - GITEA__database__USER=gitea
+      - GITEA__database__PASSWD__FILE=/run/secrets/gitea_db_password
+      - GITEA__service__ENABLE_REVERSE_PROXY_AUTHENTICATION=${SSO_ENABLED:-false}
+      - GITEA__service__ENABLE_REVERSE_PROXY_AUTO_REGISTRATION=${SSO_ENABLED:-false}
+      - GITEA__service__ENABLE_REVERSE_PROXY_EMAIL=${SSO_ENABLED:-false}
+      - GITEA__security__REVERSE_PROXY_AUTH_USER=Remote-User
+      - GITEA__security__REVERSE_PROXY_AUTH_EMAIL=Remote-Email
+    secrets:
+      - gitea_db_password
+    volumes:
+      - gitea_data:/data
+    networks: [edge_gitea, gitea_internal]
+
+  woodpecker-server:
+    profiles: ["gitea"]
+    image: ${WOODPECKER_SERVER_IMAGE:-woodpeckerci/woodpecker-server:v3.20.1@sha256:0f31560e29d67ec4a06d6eeee4bac38d2a2697a6a741b8a0db3998180f3a3517}
+    <<: [*restart, *hardening]
+    mem_limit: ${WOODPECKER_MEM_LIMIT:-512m}
+    cpus: ${WOODPECKER_CPUS:-1.0}
+    cap_drop: [ALL]
+    depends_on: [gitea]
+    environment:
+      - WOODPECKER_OPEN=false
+      - WOODPECKER_ADMIN=${WOODPECKER_ADMIN:-cra-admin}
+      - WOODPECKER_HOST=https://ci.${CRA_DOMAIN:-cra.local}
+      - WOODPECKER_AGENT_SECRET_FILE=/run/secrets/woodpecker_agent_secret
+      - WOODPECKER_GITEA=true
+      - WOODPECKER_GITEA_URL=https://git.${CRA_DOMAIN:-cra.local}
+      - WOODPECKER_GITEA_SKIP_VERIFY=${WOODPECKER_GITEA_SKIP_VERIFY:-false}
+      - WOODPECKER_GITEA_CLIENT_FILE=/run/secrets/woodpecker_gitea_client
+      - WOODPECKER_GITEA_SECRET_FILE=/run/secrets/woodpecker_gitea_secret
+    secrets:
+      - woodpecker_agent_secret
+      - woodpecker_gitea_client
+      - woodpecker_gitea_secret
+    volumes:
+      - woodpecker_data:/var/lib/woodpecker
+    networks: [edge_woodpecker]
+
+  # ==========================================================
+  # OPTIONAL PROFILE: gitlab (Self-hosted GitLab CE + Runner)
+  # Mutually exclusive with --profile gitea (both claim git.<domain>).
+  # NOTE: gitlab-runner mounts /var/run/docker.sock; keep for lab/dev hosts
+  # or run gitlab-runner on a separate build host in production.
+  # ==========================================================
+  # NOTE: gitlab/gitlab-ce:17.8.7-ce.0 is linux/amd64 only (no arm64 manifest).
+  gitlab:
+    profiles: ["gitlab"]
+    image: ${GITLAB_IMAGE:-gitlab/gitlab-ce:17.8.7-ce.0@sha256:326e60265da3897208ad4c2853e3c868cb20932050e24ced5f7ea4e84ff0bee8}
+    hostname: git.${CRA_DOMAIN:-cra.local}
+    <<: [*restart]
+    shm_size: 256m
+    environment:
+      GITLAB_OMNIBUS_CONFIG: |
+        external_url "https://git.${CRA_DOMAIN:-cra.local}"
+        nginx["listen_port"] = 3000
+        nginx["listen_https"] = false
+        nginx["proxy_set_headers"] = {
+          "X-Forwarded-Proto" => "https",
+          "X-Forwarded-Ssl" => "on"
+        }
+        puma["worker_processes"] = 2
+        sidekiq["max_concurrency"] = 8
+        prometheus_monitoring["enable"] = false
+        gitlab_rails["usage_ping_enabled"] = false
+        gitlab_rails["initial_root_password"] = File.read("/run/secrets/gitlab_root_password").strip
+    secrets:
+      - gitlab_root_password
+    volumes:
+      - gitlab_config:/etc/gitlab
+      - gitlab_logs:/var/log/gitlab
+      - gitlab_data:/var/opt/gitlab
+    networks:
+      edge_gitea:
+        aliases:
+          - gitea
+      gitlab_internal: {}
+
+  gitlab-runner:
+    profiles: ["gitlab"]
+    image: ${GITLAB_RUNNER_IMAGE:-gitlab/gitlab-runner:v17.8.3@sha256:5e6a430ca17726c0fa67d4bde6faeb32e1eeb7f3a53284b2fb2952ccf2f12f35}
+    <<: [*restart]
+    depends_on:
+      - gitlab
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - gitlab_runner_config:/etc/gitlab-runner
+    networks:
+      - gitlab_internal
+      - edge_gitea
+
+  # ==========================================================
+  # OPTIONAL PROFILE: ota (Eclipse hawkBit Fleet OTA)
+  # ==========================================================
+  hawkbit-db:
+    profiles: ["ota"]
+    image: ${POSTGRES_IMAGE:-postgres:16-alpine@sha256:a21b89cba8b1d2fde2c32d6bf5b50d540ab370ac05e93dfc63ad36a8893341ae}
+    <<: [*restart, *hardening]
+    mem_limit: ${HAWKBIT_DB_MEM_LIMIT:-512m}
+    cpus: ${HAWKBIT_DB_CPUS:-1.0}
+    cap_drop: [ALL]
+    cap_add: [CHOWN, SETUID, SETGID, FOWNER, DAC_OVERRIDE]
+    environment:
+      - POSTGRES_DB=hawkbit
+      - POSTGRES_USER=hawkbit
+      - POSTGRES_PASSWORD_FILE=/run/secrets/hawkbit_db_password
+    secrets:
+      - hawkbit_db_password
+    volumes:
+      - hawkbit_db_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U hawkbit -d hawkbit"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks: [hawkbit_internal]
+
+  # NOTE: hawkbit/hawkbit-update-server:1.0.4 is amd64/linux only (no arm64 manifest).
+  hawkbit:
+    profiles: ["ota"]
+    image: ${HAWKBIT_IMAGE:-hawkbit/hawkbit-update-server:1.0.4@sha256:79e3f6c813cd7eeebec1f064d29b9ae5199c8866998c4b072a1fc1347571f9e7}
+    <<: [*restart, *hardening]
+    mem_limit: ${HAWKBIT_MEM_LIMIT:-1g}
+    cpus: ${HAWKBIT_CPUS:-2.0}
+    cap_drop: [ALL]
+    depends_on:
+      hawkbit-db:
+        condition: service_healthy
+    environment:
+      - PROFILES=postgresql
+      - SPRING_DATASOURCE_URL=jdbc:postgresql://hawkbit-db:5432/hawkbit
+      - SPRING_DATASOURCE_USERNAME=hawkbit
+      - SPRING_CONFIG_IMPORT=file:/run/secrets/hawkbit_properties[.properties]
+    secrets:
+      - hawkbit_properties
+    volumes:
+      - hawkbit_data:/app/artifactrepo
+    networks: [edge_hawkbit, hawkbit_internal]
+
+  # NOTE: hawkbit/hawkbit-ui:1.2.2 is linux/amd64 only (no arm64 manifest).
+  hawkbit-ui:
+    profiles: ["ota"]
+    image: ${HAWKBIT_UI_IMAGE:-hawkbit/hawkbit-ui:1.2.2@sha256:cb05bfd2e25576769d2ce151527de75cc2b41ee07d19db0be07a935a195052b3}
+    <<: [*restart, *hardening]
+    mem_limit: ${HAWKBIT_UI_MEM_LIMIT:-512m}
+    cpus: ${HAWKBIT_UI_CPUS:-1.0}
+    cap_drop: [ALL]
+    depends_on:
+      - hawkbit
+    environment:
+      - HAWKBIT_SERVER_MGMTURL=http://hawkbit:8080
+    networks: [edge_hawkbit, hawkbit_internal]
+
+  # ==========================================================
+  # OPTIONAL PROFILE: observability (Apache-2.0, internal-only)
+  # No Traefik routes or host ports — access via SSH tunnel or VPN only.
+  # ==========================================================
+  victoriametrics:
+    profiles: ["observability"]
+    image: ${VM_IMAGE:-victoriametrics/victoria-metrics:v1.106.1@sha256:4f0a1e7175ba1835c6da1dd9debea2d6952d3349ea1ab86f2ee2915b0560c19b}
+    <<: [*restart, *hardening]
+    mem_limit: ${VM_MEM_LIMIT:-512m}
+    cpus: ${VM_CPUS:-1.0}
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    command: ["-storageDataPath=/storage", "-retentionPeriod=60d"]
+    volumes:
+      - vm_data:/storage
+    networks: [obs_internal]
+
+  victorialogs:
+    profiles: ["observability"]
+    image: ${VL_IMAGE:-victoriametrics/victoria-logs:v1.0.0-victorialogs@sha256:1e071f61856bfd0757887ac7df7e03156dc138aef417ad0b7f3722f570289b97}
+    <<: [*restart, *hardening]
+    mem_limit: ${VL_MEM_LIMIT:-512m}
+    cpus: ${VL_CPUS:-1.0}
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    command: ["-storageDataPath=/storage", "-retentionPeriod=90d"]
+    volumes:
+      - vl_data:/storage
+    networks: [obs_internal]
+
+  prometheus:
+    image: ${PROMETHEUS_IMAGE:-prom/prometheus:v3.0.1@sha256:5a754333ba5a76e7b96fadec9531e0947e50f2ee5eeb4d31a4957dbbe0a76e15}
+    <<: [*restart, *hardening]
+    mem_limit: ${PROMETHEUS_MEM_LIMIT:-512m}
+    cpus: ${PROMETHEUS_CPUS:-1.0}
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    volumes:
+      - ./config/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    networks: [obs_internal]
+
+  crakit-exporter:
+    image: ${CRAKIT_IMAGE:-crakit:local}
+    <<: [*restart, *hardening]
+    user: "1000:1000"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    pids_limit: 64
+    mem_limit: ${EXPORTER_MEM_LIMIT:-64m}
+    cpus: ${EXPORTER_CPUS:-0.5}
+    command: ["exporter"]
+    secrets:
+      - triage_webhook_secret
+      - hawkbit_properties
+      - dtrack_metrics_key
+    volumes:
+      - ./secrets/tls/tls.crt:/run/secrets/tls.crt:ro
+    networks:
+      - obs_internal
+      - edge_dtrack_api
+      - edge_oscrat
+      - edge_hawkbit
+      - edge_gitea
+      - triage_internal
+      - traefik_edge
+
+  grafana:
+    image: ${GRAFANA_IMAGE:-grafana/grafana:11.5.2@sha256:8b37a2f028f164ce7b9889e1765b9d6ee23fec80f871d156fbf436d6198d32b7}
+    <<: [*restart, *hardening]
+    mem_limit: ${GRAFANA_MEM_LIMIT:-512m}
+    cpus: ${GRAFANA_CPUS:-1.0}
+    cap_drop: [ALL]
+    environment:
+      - GF_SERVER_ROOT_URL=https://${CRA_DOMAIN:-cra.local}
+      - GF_SECURITY_ADMIN_USER=admin
+      - GF_SECURITY_ADMIN_PASSWORD__FILE=/run/secrets/grafana_admin_password
+      - GF_USERS_ALLOW_SIGN_UP=false
+      - GF_ANALYTICS_REPORTING_ENABLED=false
+      - GF_ANALYTICS_CHECK_FOR_UPDATES=false
+      - GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH=/etc/grafana/provisioning/dashboards/crakit-overview.json
+      - GF_AUTH_PROXY_ENABLED=${SSO_ENABLED:-false}
+      - GF_AUTH_PROXY_HEADER_NAME=Remote-User
+      - GF_AUTH_PROXY_HEADER_PROPERTY=username
+      - GF_AUTH_PROXY_AUTO_SIGN_UP=true
+      - GF_AUTH_PROXY_HEADERS=Email:Remote-Email Name:Remote-Name
+      - GF_USERS_AUTO_ASSIGN_ORG_ROLE=Admin
+    secrets:
+      - grafana_admin_password
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./config/grafana/provisioning:/etc/grafana/provisioning:ro
+    networks: [obs_internal, edge_grafana]
+
+  # ==========================================================
+  # OPTIONAL PROFILE: vpn — Headscale (BSD-3-Clause)
+  # Opt-in remote ops control plane. Disabled in airgap deployments.
+  # ==========================================================
+  headscale:
+    profiles: ["vpn"]
+    image: ${HEADSCALE_IMAGE:-headscale/headscale:0.29.7@sha256:4f36e125a41713eedc98a7baa5ab6849fd8c4f769281d832997eb2e59d7ace37}
+    <<: [*restart, *hardening]
+    mem_limit: ${HEADSCALE_MEM_LIMIT:-256m}
+    cpus: ${HEADSCALE_CPUS:-0.5}
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /var/run/headscale
+    cap_drop: [ALL]
+    command: serve
+    volumes:
+      - headscale_data:/var/lib/headscale
+      - ./config/headscale/config.yaml:/etc/headscale/config.yaml:ro
+    networks: [edge_headscale]
+
+  # ==========================================================
+  # OPTIONAL PROFILE: sso — Authelia (Apache-2.0)
+  # Lightweight SSO portal + Traefik ForwardAuth for unified login.
+  # ==========================================================
+  authelia:
+    profiles: ["sso"]
+    image: ${AUTHELIA_IMAGE:-authelia/authelia:4.38.18@sha256:a5e6fa4b1dbdc296f80f9175157b145a0598690ec8cd4d6e105cd4498fe0c731}
+    <<: [*restart, *hardening]
+    # Bypass /app/entrypoint.sh (calls chown on :ro /config and su-exec, incompatible with cap_drop: ALL).
+    entrypoint: ["/app/authelia", "--config", "/config/configuration.yml"]
+    mem_limit: ${AUTHELIA_MEM_LIMIT:-128m}
+    cpus: ${AUTHELIA_CPUS:-0.5}
+    cap_drop: [ALL]
+    environment:
+      - TZ=UTC
+      - AUTHELIA_IDENTITY_VALIDATION_RESET_PASSWORD_JWT_SECRET_FILE=/run/secrets/authelia_jwt_secret
+      - AUTHELIA_SESSION_SECRET_FILE=/run/secrets/authelia_session_secret
+      - AUTHELIA_STORAGE_ENCRYPTION_KEY_FILE=/run/secrets/authelia_storage_key
+      - AUTHELIA_IDENTITY_PROVIDERS_OIDC_HMAC_SECRET_FILE=/run/secrets/authelia_oidc_hmac
+      - AUTHELIA_IDENTITY_PROVIDERS_OIDC_ISSUER_PRIVATE_KEY_FILE=/run/secrets/authelia_oidc_key
+    secrets:
+      - authelia_jwt_secret
+      - authelia_session_secret
+      - authelia_storage_key
+      - authelia_users
+      - authelia_oidc_hmac
+      - authelia_oidc_key
+    volumes:
+      - ./config/authelia/configuration.yml:/config/configuration.yml:ro
+      - authelia_data:/data
+    networks: [edge_authelia]
+
+  # ==========================================================
+  # CORE: Triage Bridge & CI Release Ingest (static Go)
+  # HMAC-verified webhooks, replay/idempotency, Art. 14 drafts (never auto-submits),
+  # OSCRAT vulnerability sync, and POST /v1/release CI ingest fan-out.
+  # ==========================================================
+  triage-bridge:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: ${CRAKIT_IMAGE:-crakit:local}
+    <<: [*restart, *hardening]
+    user: "1000:1000"
+    read_only: true
+    tmpfs:
+      - /tmp:size=256m,uid=1000,gid=1000,mode=0700
+    cap_drop: [ALL]
+    pids_limit: 64
+    mem_limit: ${TRIAGE_MEM_LIMIT:-128m}
+    cpus: ${TRIAGE_CPUS:-0.5}
+    command: ["serve"]
+    environment:
+      - TRIAGE_PORT=8090
+      - TRIAGE_BIND=0.0.0.0
+      - TRIAGE_STATE_DIR=/data
+      - TRIAGE_WEBHOOK_SECRET_FILE=/run/secrets/triage_webhook_secret
+      - INGEST_TOKEN_FILE=/run/secrets/ingest_token
+      - DT_URL=http://dtrack-apiserver:8080
+      - DT_API_KEY_FILE=/run/secrets/dtrack_metrics_key
+      - S3_ENDPOINT=http://seaweedfs:8333
+      - SEAWEED_S3_CONFIG_FILE=/run/secrets/seaweed_s3_config
+      - HAWKBIT_URL=http://hawkbit:8080
+      - HAWKBIT_PROPS_FILE=/run/secrets/hawkbit_properties
+      - OSCRAT_API_URL=${OSCRAT_API_URL:-http://oscrat-frontend:4002}
+      - OSCRAT_TEAM_SLUG=${OSCRAT_TEAM_SLUG:-cra-lab}
+      - OSCRAT_AUTH_EMAIL=${OSCRAT_AUTH_EMAIL:-admin@cra.local}
+      - OSCRAT_AUTH_PASSWORD_FILE=/run/secrets/oscrat_admin_password
+      - ALERT_WEBHOOK_URL=${ALERT_WEBHOOK_URL:-}
+    secrets:
+      - triage_webhook_secret
+      - ingest_token
+      - dtrack_metrics_key
+      - seaweed_s3_config
+      - hawkbit_properties
+      - oscrat_admin_password
+    volumes:
+      - triage_data:/data
+    healthcheck:
+      test: ["CMD", "/crakit", "health", "http://127.0.0.1:8090/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+    networks: [triage_internal, edge_dtrack_api, edge_oscrat, archive_internal, edge_hawkbit]
+
+  # ==========================================================
+  # OPTIONAL PROFILE: backup — Restic CLI runner (BSD-2-Clause)
+  # Use ./host/backup.sh (logical pg_dump + quiesced volumes + secrets/config + off-box check).
+  # Uses backup_egress ONLY (no access to archive_internal / seaweedfs / step-ca).
+  # ==========================================================
+  restic:
+    profiles: ["backup"]
+    image: ${RESTIC_IMAGE:-restic/restic:0.17.3@sha256:a32e21dc17b5ab736c7f8a74f7d79bba516052acf9c10ab46f90ec118f90ca87}
+    <<: *hardening
+    mem_limit: ${RESTIC_MEM_LIMIT:-512m}
+    cpus: ${RESTIC_CPUS:-1.0}
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    # DAC_READ_SEARCH allows backing up 0700/0600 host ./secrets, .env, and pg_dumps owned by non-root operator UID.
+    cap_add: [DAC_READ_SEARCH]
+    environment:
+      - RESTIC_REPOSITORY=${RESTIC_REPOSITORY:-}
+      - RESTIC_PASSWORD=${RESTIC_PASSWORD:-}
+      - RESTIC_CACHE_DIR=/tmp/restic-cache
+    volumes:
+      - ${CRA_DATA_DIR:-./data}/pg_dumps:/src/pg_dumps:ro
+      - ./secrets:/src/host-secrets:ro
+      - ./config:/src/host-config:ro
+      - ./.env:/src/host-env:ro
+      - seaweed_data:/src/seaweed:ro
+      - dtrack_data:/src/dtrack:ro
+      - step_ca_data:/src/step-ca:ro
+      - gitea_data:/src/gitea:ro
+      - woodpecker_data:/src/woodpecker:ro
+      - hawkbit_data:/src/hawkbit:ro
+      - headscale_data:/src/headscale:ro
+      - ${CRA_DATA_DIR:-./data}/box-sbom:/src/box-sbom:ro
+    entrypoint: ["restic"]
+    command: ["version"]
+    networks: [backup_egress]

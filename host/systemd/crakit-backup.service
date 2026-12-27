@@ -1,0 +1,14 @@
+[Unit]
+Description=Encrypted off-box backup for crakit
+After=docker.service network-online.target
+Requires=docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/crakit/backup.env
+WorkingDirectory=__CRAKIT_DIR__
+ExecStart=__CRAKIT_DIR__/host/backup.sh
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=2h

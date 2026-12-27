@@ -1,0 +1,169 @@
+#!/usr/bin/env bash
+# Logical pg_dump for every running isolated Postgres container + quiesced volume snapshot
+# + encrypted ./secrets, .env, and config/ backup via off-box Restic.
+# Refuses to run if RESTIC_REPOSITORY is unset or local/loopback unless --allow-local-dev is passed.
+#
+# CRA retention policy: keep >= 5 years of snapshots on APPEND-ONLY / Object-Lock storage,
+# store a client-held escrow copy of RESTIC_PASSWORD, and run a restore drill quarterly.
+set -euo pipefail
+umask 077
+
+ALLOW_LOCAL_DEV=false
+if [ "${1:-}" = "--allow-local-dev" ]; then
+  ALLOW_LOCAL_DEV=true
+fi
+
+cd "$(dirname "$0")/.."
+
+load_env_safe() {
+  local file="${1:-.env}"
+  [ -f "$file" ] || return 0
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="${line%$'\r'}"
+    case "$line" in ""|\#*) continue ;; esac
+    [[ "$line" == *=* ]] || continue
+    local key="${line%%=*}" val="${line#*=}"
+    [[ "$key" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue
+    if [[ "$val" =~ ^\"(.*)\"$ ]]; then val="${BASH_REMATCH[1]}"; fi
+    if [[ "$val" =~ ^\'(.*)\'$ ]]; then val="${BASH_REMATCH[1]}"; fi
+    export "${key}=${val}"
+  done < "$file"
+}
+load_env_safe .env
+
+if [ -z "${RESTIC_REPOSITORY:-}" ]; then
+  echo "ERROR: RESTIC_REPOSITORY is unset. Set an off-box target (s3:..., sftp:..., or external mount) in .env." >&2
+  exit 1
+fi
+
+# Reject local/loopback/on-host repositories unless --allow-local-dev is explicitly set.
+case "$RESTIC_REPOSITORY" in
+  s3:*|sftp:*|rest:*|rclone:*|azure:*|gs:*|b2:*)
+    if [ "$ALLOW_LOCAL_DEV" != "true" ]; then
+      case "$RESTIC_REPOSITORY" in
+        *127.0.0.1*|*localhost*|*"[::1]"*)
+          echo "ERROR: RESTIC_REPOSITORY ($RESTIC_REPOSITORY) points to localhost/loopback." >&2
+          exit 1
+          ;;
+      esac
+    fi
+    ;;
+  /*|./*|../*)
+    if [ "$ALLOW_LOCAL_DEV" != "true" ]; then
+      REPO_DIR="$RESTIC_REPOSITORY"
+      while [ ! -e "$REPO_DIR" ] && [ "$REPO_DIR" != "/" ] && [ "$REPO_DIR" != "." ]; do
+        REPO_DIR="$(dirname "$REPO_DIR")"
+      done
+      ROOT_SRC="$(df -P / | awk 'NR==2 {print $1}')"
+      BOX_SRC="$(df -P . | awk 'NR==2 {print $1}')"
+      DOCKER_SRC="$(df -P /var/lib/docker 2>/dev/null | awk 'NR==2 {print $1}' || true)"
+      REPO_SRC="$(df -P "$REPO_DIR" | awk 'NR==2 {print $1}')"
+      REPO_FS="$(stat -f -c %T "$REPO_DIR")"
+      if [ "$REPO_SRC" = "$ROOT_SRC" ] || [ "$REPO_SRC" = "$BOX_SRC" ] || { [ -n "$DOCKER_SRC" ] && [ "$REPO_SRC" = "$DOCKER_SRC" ]; }; then
+        echo "ERROR: RESTIC_REPOSITORY ($RESTIC_REPOSITORY) shares the same backing disk/partition ($REPO_SRC) as host/crakit/docker." >&2
+        echo "Use an off-box target or external mount, or pass --allow-local-dev for testing only." >&2
+        exit 1
+      fi
+      case "$REPO_SRC" in
+        /dev/loop*)
+          echo "ERROR: RESTIC_REPOSITORY ($RESTIC_REPOSITORY) is on loopback device $REPO_SRC." >&2
+          exit 1
+          ;;
+      esac
+      if [ "$REPO_FS" = "tmpfs" ] || [ "$REPO_FS" = "ramfs" ]; then
+        echo "ERROR: RESTIC_REPOSITORY ($RESTIC_REPOSITORY) is on volatile $REPO_FS storage." >&2
+        exit 1
+      fi
+    fi
+    ;;
+esac
+
+if [ -z "${RESTIC_PASSWORD:-}" ]; then
+  read -r -s -p "Enter RESTIC_PASSWORD: " RESTIC_PASSWORD
+  echo
+fi
+export RESTIC_PASSWORD
+
+DUMP_DIR="${CRA_DATA_DIR:-./data}/pg_dumps"
+mkdir -p "$DUMP_DIR"
+chmod 700 "$DUMP_DIR"
+STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
+CREATED_DUMPS=()
+
+dump_db() {
+  local svc="$1" user="$2" db="$3"
+  local cid
+  cid="$(docker compose --profile gitea --profile ota ps -q "$svc" 2>/dev/null || true)"
+  if [ -z "$cid" ]; then
+    echo "Skipping $svc (not running)."
+    return 0
+  fi
+  local out="${DUMP_DIR}/${svc}-${STAMP}.dump"
+  echo "Dumping $svc ($db) ..."
+  docker exec "$cid" pg_dump -U "$user" -d "$db" --format=custom > "$out"
+  chmod 600 "$out"
+  CREATED_DUMPS+=("$out")
+}
+
+# Quiesce running non-PG stateful services briefly for crash-consistent volume snapshots.
+STATEFUL_SERVICES=(dtrack-apiserver seaweedfs step-ca gitea woodpecker-server hawkbit headscale)
+STOPPED_IDS=()
+
+cleanup() {
+  local rc=$?
+  if [ "${#STOPPED_IDS[@]}" -gt 0 ]; then
+    echo "Restarting quiesced services..."
+    docker start "${STOPPED_IDS[@]}" >/dev/null || true
+  fi
+  # Remove unencrypted local DB dumps immediately after a successful encrypted backup.
+  if [ "$rc" -eq 0 ] && [ "${#CREATED_DUMPS[@]}" -gt 0 ]; then
+    echo "Removing temporary local pg_dumps..."
+    rm -f "${CREATED_DUMPS[@]}"
+  fi
+}
+trap cleanup EXIT
+
+dump_db dtrack-db dtrack dtrack
+dump_db oscrat-db oscrat oscrat
+dump_db gitea-db gitea gitea
+dump_db hawkbit-db hawkbit hawkbit
+
+echo "NOTE: Do not SIGKILL this script while services are quiesced (run 'docker compose up -d' if power is lost)."
+for svc in "${STATEFUL_SERVICES[@]}"; do
+  cid="$(docker compose --profile local-ca --profile gitea --profile ota --profile vpn ps -q "$svc" 2>/dev/null || true)"
+  if [ -n "$cid" ]; then
+    echo "Quiescing $svc ..."
+    docker stop "$cid" >/dev/null
+    STOPPED_IDS+=("$cid")
+  fi
+done
+
+echo "Running Restic backup to $RESTIC_REPOSITORY ..."
+# Pass RESTIC_PASSWORD via env name only (avoids exposing secret in process args).
+RESTIC_ARGS=(--profile backup run --rm --entrypoint restic -e RESTIC_PASSWORD)
+case "$RESTIC_REPOSITORY" in
+  s3:*|sftp:*|rest:*|rclone:*|azure:*|gs:*|b2:*)
+    RESTIC_ARGS+=(-e RESTIC_REPOSITORY="$RESTIC_REPOSITORY")
+    ;;
+  /*|./*|../*)
+    [ -d "$RESTIC_REPOSITORY" ] || mkdir -p "$RESTIC_REPOSITORY"
+    if command -v realpath >/dev/null 2>&1; then
+      ABS_REPO="$(realpath -m "$RESTIC_REPOSITORY")"
+    else
+      ABS_REPO="$(cd "$RESTIC_REPOSITORY" && pwd)"
+    fi
+    RESTIC_ARGS+=(-v "${ABS_REPO}:/backup-repo" -e RESTIC_REPOSITORY="/backup-repo")
+    ;;
+esac
+
+# Includes ./secrets (TOKEN_ENCRYPTION_KEY/NEXTAUTH_SECRET/etc.), .env, and config/
+# encrypted inside Restic — ensure RESTIC_PASSWORD is escrowed off-box.
+docker compose "${RESTIC_ARGS[@]}" restic backup \
+  /src/pg_dumps /src/host-secrets /src/host-config /src/host-env \
+  /src/seaweed /src/dtrack /src/step-ca /src/gitea /src/woodpecker \
+  /src/hawkbit /src/headscale /src/box-sbom
+
+echo "Verifying Restic repository integrity (5% data subset)..."
+docker compose "${RESTIC_ARGS[@]}" restic check --read-data-subset=5%
+
+echo "Backup complete."

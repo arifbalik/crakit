@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily encrypted off-box backup timer for crakit
+
+[Timer]
+OnCalendar=*-*-* 03:15:00 UTC
+RandomizedDelaySec=15m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

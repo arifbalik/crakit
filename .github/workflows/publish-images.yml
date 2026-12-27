@@ -21,6 +21,7 @@ on:
 env:
   OSCRAT_REPO: UnicisTech/OSCRAT
   OSCRAT_REF: c2e4eeb89f4a9469eda259a51e4f79e1f71b1c24
+  HAWKBIT_REPO: eclipse-hawkbit/hawkbit
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -37,6 +38,7 @@ jobs:
     outputs:
       crakit: ${{ steps.filter.outputs.crakit }}
       oscrat: ${{ steps.filter.outputs.oscrat }}
+      hawkbit: ${{ steps.filter.outputs.hawkbit }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -47,11 +49,13 @@ jobs:
           if [ "${{ github.event_name }}" = "workflow_dispatch" ] || [ "${{ github.event_name }}" = "release" ]; then
             echo "crakit=true" >> "$GITHUB_OUTPUT"
             echo "oscrat=true" >> "$GITHUB_OUTPUT"
+            echo "hawkbit=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           before="${{ github.event.before }}"
           crakit=false
           oscrat=false
+          hawkbit=false
           if [ -z "$before" ] || [ "$before" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "${before}^{commit}" 2>/dev/null; then
             # Fallback if previous commit is unavailable (e.g., force-push GC): inspect HEAD commit only.
             files=$(git diff-tree --no-commit-id --name-only -r HEAD)
@@ -69,11 +73,13 @@ jobs:
               .github/workflows/publish-images.yml)
                 crakit=true
                 oscrat=true
+                hawkbit=true
                 ;;
             esac
           done <<< "$files"
           echo "crakit=$crakit" >> "$GITHUB_OUTPUT"
           echo "oscrat=$oscrat" >> "$GITHUB_OUTPUT"
+          echo "hawkbit=$hawkbit" >> "$GITHUB_OUTPUT"
 
   publish-crakit:
     needs: changes
@@ -221,4 +227,135 @@ jobs:
         env:
           IMAGE_DIGEST: ghcr.io/${{ github.repository_owner }}/oscrat-${{ matrix.component }}@${{ steps.build.outputs.digest }}
         # Keyless signing logs certificate metadata to public Rekor (automatic on public repos; opt-in via sign_on_private while private).
+        run: cosign sign --yes "$IMAGE_DIGEST"
+
+  publish-hawkbit:
+    needs: changes
+    if: needs.changes.outputs.hawkbit == 'true'
+    name: publish-hawkbit-${{ matrix.component }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - component: update-server
+            image_name: hawkbit-update-server
+            ref: a717cb5f9af6d7e0782bc52606b78b71db27d4b4
+            app_version: "1.0.4"
+            module: hawkbit-monolith/hawkbit-update-server
+            java_version: "21"
+            jre_image: eclipse-temurin:21.0.10_7-jre-alpine
+            setup_node: false
+          - component: ui
+            image_name: hawkbit-ui
+            ref: 83713a5ab2ea0626f0bafedf162a86f72b472139
+            app_version: "1.2.2"
+            module: hawkbit-ui
+            java_version: "25"
+            jre_image: eclipse-temurin:25.0.5.1_2-jre-alpine
+            setup_node: true
+    steps:
+      - name: Checkout pinned upstream eclipse-hawkbit/hawkbit
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ env.HAWKBIT_REPO }}
+          ref: ${{ matrix.ref }}
+          persist-credentials: false
+
+      - name: Set up Java (${{ matrix.java_version }})
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ matrix.java_version }}
+          cache: maven
+
+      - name: Set up Node.js for Vaadin frontend build
+        if: matrix.setup_node == true
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Build JAR from source and extract Spring Boot layers
+        env:
+          MODULE: ${{ matrix.module }}
+          IMAGE_NAME: ${{ matrix.image_name }}
+          APP_VERSION: ${{ matrix.app_version }}
+        run: |
+          set -euo pipefail
+          mvn -B -ntp -DskipTests -Dgpg.skip=true -pl "$MODULE" -am package
+          jar_path="${MODULE}/target/${IMAGE_NAME}-${APP_VERSION}.jar"
+          test -f "$jar_path"
+          mkdir -p "${RUNNER_TEMP}/hawkbit-ctx/layers"
+          java -Djarmode=tools -jar "$jar_path" extract --layers --launcher --destination "${RUNNER_TEMP}/hawkbit-ctx/layers"
+          cat > "${RUNNER_TEMP}/hawkbit-ctx/Dockerfile" <<'DOCKERFILE'
+          ARG JRE_IMAGE=eclipse-temurin:21.0.10_7-jre-alpine
+          FROM ${JRE_IMAGE}
+          WORKDIR /app
+          RUN addgroup -S hawkbit_group && adduser -D hawkbit -G hawkbit_group \
+            && mkdir -p artifactrepo && chown -R hawkbit artifactrepo
+          USER hawkbit
+          COPY layers/dependencies/ ./
+          COPY layers/spring-boot-loader/ ./
+          COPY layers/snapshot-dependencies/ ./
+          COPY layers/application/ ./
+          VOLUME /app/artifactrepo
+          EXPOSE 8080
+          ENV PROFILES=h2 \
+              X_MS=768m \
+              X_MX=768m \
+              XX_MAX_METASPACE_SIZE=250m \
+              XX_METASPACE_SIZE=250m \
+              XSS=300K \
+              GC=G1
+          ENTRYPOINT ["sh", "-c", "java ${JAVA_OPTS} -Dspring.profiles.active=${PROFILES} -Xms${X_MS} -Xmx${X_MX} -XX:MaxMetaspaceSize=${XX_MAX_METASPACE_SIZE} -XX:MetaspaceSize=${XX_METASPACE_SIZE} -Xss${XSS} -XX:+Use${GC}GC -XX:+UseStringDeduplication -XX:+UseCompressedOops -XX:+HeapDumpOnOutOfMemoryError org.springframework.boot.loader.launch.JarLauncher ${@}"]
+          DOCKERFILE
+
+      - name: Set up QEMU for arm64 image step
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract image metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/${{ matrix.image_name }}
+          tags: |
+            type=raw,value=${{ matrix.app_version }}
+            type=ref,event=branch
+            type=sha,prefix=sha-
+
+      - name: Build and push multi-arch (linux/amd64, linux/arm64) image
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ runner.temp }}/hawkbit-ctx
+          file: ${{ runner.temp }}/hawkbit-ctx/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          sbom: true
+          provenance: true
+          build-args: JRE_IMAGE=${{ matrix.jre_image }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: |
+            ${{ steps.meta.outputs.labels }}
+            org.opencontainers.image.source=https://github.com/eclipse-hawkbit/hawkbit
+            org.opencontainers.image.licenses=EPL-2.0
+
+      - name: Install Cosign
+        if: github.event.repository.private == false || inputs.sign_on_private == true
+        uses: sigstore/cosign-installer@v3
+
+      - name: Sign published digest with Cosign (keyless OIDC)
+        if: github.event.repository.private == false || inputs.sign_on_private == true
+        env:
+          IMAGE_DIGEST: ghcr.io/${{ github.repository_owner }}/${{ matrix.image_name }}@${{ steps.build.outputs.digest }}
         run: cosign sign --yes "$IMAGE_DIGEST"

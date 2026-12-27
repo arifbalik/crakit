@@ -252,7 +252,7 @@ services:
       - DT_OIDC_ENABLED=${SSO_ENABLED:-false}
       - DT_OIDC_ISSUER=https://auth.${CRA_DOMAIN:-cra.local}
       - DT_OIDC_CLIENT_ID=dtrack
-      - DT_OIDC_USERNAME_CLAIM=preferred_username
+      - DT_OIDC_USERNAME_CLAIM=email
       - DT_OIDC_TEAMS_CLAIM=groups
       - DT_OIDC_USER_PROVISIONING=true
       - DT_TELEMETRY_SUBMISSION_DEFAULT_ENABLED=false

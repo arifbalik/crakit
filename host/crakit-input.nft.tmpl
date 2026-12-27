@@ -1,0 +1,21 @@
+# Dedicated host INPUT table (inet cra_input) — does NOT touch Docker's iptables-nft/DOCKER-USER chains.
+# Rendered to /etc/nftables.d/crakit-input.nft by bootstrap-host.sh when --admin-cidrs is passed.
+# NOTE: Container-published ports (80/443) traverse FORWARD/DOCKER-USER, not INPUT.
+table inet cra_input {
+  chain input {
+    type filter hook input priority 0; policy drop;
+
+    iifname "lo" accept
+    ct state invalid drop
+    ct state established,related accept
+
+    # Essential ICMP / ICMPv6 (rate-limited)
+    ip protocol icmp icmp type { echo-request, destination-unreachable, time-exceeded } limit rate 10/second accept
+    ip6 nexthdr icmpv6 icmpv6 type { echo-request, destination-unreachable, packet-too-big, time-exceeded, nd-neighbor-solicit, nd-neighbor-advert, nd-router-advert } limit rate 20/second accept
+
+    # SSH restricted to explicit admin CIDRs
+    __ADMIN_SSH_RULES__
+
+    log prefix "cra-input-drop: " limit rate 5/minute drop
+  }
+}

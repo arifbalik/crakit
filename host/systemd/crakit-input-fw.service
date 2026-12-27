@@ -1,0 +1,15 @@
+[Unit]
+Description=Load crakit host INPUT nftables table (inet cra_input)
+DefaultDependencies=no
+After=local-fs.target
+Before=network-pre.target docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/nftables.d/crakit-input.nft
+ExecReload=/usr/sbin/nft -f /etc/nftables.d/crakit-input.nft
+ExecStop=/usr/sbin/nft delete table inet cra_input
+
+[Install]
+WantedBy=multi-user.target

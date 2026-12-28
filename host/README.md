@@ -10,7 +10,10 @@ timer.
 
 - `bootstrap-host.sh`: read-only audit (`--check`) and idempotent installer (`--apply`).
 - `backup.sh`: logical `pg_dump` across active Postgres containers, quiesced volume snapshots, and
-  encrypted off-box Restic backups of `./secrets`, `.env`, and `config/`.
+  encrypted off-box Restic backups of `./secrets`, `.env`, and `config/`. An empty `KEY=` line in the
+  repo `.env` never clobbers a value already present in the environment, so a repository configured in
+  `/etc/crakit/backup.env` (injected by `crakit-backup.service`) keeps working when the repo `.env`
+  leaves `RESTIC_REPOSITORY=` empty. Non-empty `.env` values still win.
 - `with-secrets.sh`: non-executing POSIX `KEY=VALUE` secret loader for container entrypoints.
 - `99-crakit.conf`: `/etc/sysctl.d/99-crakit.conf` kernel and network hardening.
 - `sshd-crakit.conf`: `/etc/ssh/sshd_config.d/99-crakit.conf` (key-only, no root, PQ-hybrid

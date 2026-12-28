@@ -66,3 +66,10 @@ Initial pre-1.0 public baseline preparation.
   `ci-grpc.*` routing for off-host Woodpecker agents.
 - Removed `Admin` from SeaweedFS IAM credentials and configured `oscrat-frontend` to run as non-root
   UID `1000:1000` with `tmpfs` and resource limits.
+
+### Fixed
+
+- `host/backup.sh` no longer lets an empty `KEY=` line in the repo `.env` clobber a value already
+  present in the environment, so `RESTIC_REPOSITORY` and `RESTIC_PASSWORD` configured in
+  `/etc/crakit/backup.env` (injected by `crakit-backup.service` via `EnvironmentFile`) are no longer
+  overwritten when the repo `.env` leaves `RESTIC_REPOSITORY=` empty. Non-empty `.env` values still win.

@@ -4,12 +4,20 @@ import {
   authStatePath,
   CRA_DOMAIN,
   hasProfile,
+  httpsRequest,
   serviceUrl,
 } from './helpers.mjs';
 
-test.describe('Dependency-Track UI', () => {
+test.describe('Dependency-Track UI and OIDC', () => {
   test('loads UI and completes OpenID Connect login when SSO is enabled', async ({ browser }) => {
     const ssoEnabled = hasProfile('sso');
+
+    if (ssoEnabled) {
+      const availResp = await httpsRequest(serviceUrl('sbom-api', '/api/v1/oidc/available'));
+      expect(availResp.status).toBe(200);
+      expect(availResp.body.trim().toLowerCase()).toBe('true');
+    }
+
     const context = await browser.newContext(
       ssoEnabled ? { storageState: authStatePath() } : {},
     );

@@ -40,7 +40,7 @@ permissions:
 
 jobs:
   # =========================================================================
-  # 1. ota — Eclipse hawkBit server, UI, Management API upload/DS, and DDI
+  # 1. ota — Eclipse hawkBit Management API, DDI polling, and UI
   # =========================================================================
   ota:
     if: github.event_name == 'schedule' || inputs.profile == 'all' || inputs.profile == 'ota'
@@ -57,16 +57,20 @@ jobs:
           go-version: "1.24"
           cache: false
 
-      - name: Build and install static crakit binary
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: tests/e2e/package-lock.json
+
+      - name: Build crakit, configure TLS, and start ota profile
         run: |
           set -euo pipefail
           CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o "$RUNNER_TEMP/crakit" ./cmd/crakit
           sudo install -m 0755 "$RUNNER_TEMP/crakit" /usr/local/bin/crakit
           rm -f "$RUNNER_TEMP/crakit"
 
-      - name: Configure /etc/hosts and bind Traefik to 127.0.0.1
-        run: |
-          set -euo pipefail
           echo "127.0.0.1 ota.${CRA_DOMAIN} ota-ui.${CRA_DOMAIN} ota-ddi.${CRA_DOMAIN}" \
             | sudo tee -a /etc/hosts >/dev/null
           cat > docker-compose.override.yml <<'YAML'
@@ -77,254 +81,52 @@ jobs:
                 - "127.0.0.1:443:443"
           YAML
 
-      - name: Initialize secrets, local TLS cert, and start ota profile
-        run: |
-          set -euo pipefail
           crakit init
           for f in secrets/hawkbit-db.pass secrets/step-ca-init-password; do
-            if [ -s "$f" ]; then
-              val=$(tr -d '\r\n' < "$f")
-              [ -n "$val" ] && printf '::add-mask::%s\n' "$val"
-            fi
+            [ -s "$f" ] && printf '::add-mask::%s\n' "$(tr -d '\r\n' < "$f")"
           done
           while IFS='=' read -r k v; do
-            case "$k" in
-              *password*) [ -n "$v" ] && printf '::add-mask::%s\n' "$v" ;;
-            esac
+            case "$k" in *password*) [ -n "$v" ] && printf '::add-mask::%s\n' "$v" ;; esac
           done < secrets/hawkbit.properties
 
           docker compose --profile local-ca up -d step-ca
           crakit bootstrap-tls
           sudo cp ./secrets/tls/ca.crt /usr/local/share/ca-certificates/crakit-local-ca.crt
           sudo update-ca-certificates
+          if ! command -v certutil >/dev/null 2>&1; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq libnss3-tools
+          fi
 
           docker compose --profile local-ca --profile ota up -d traefik hawkbit-db hawkbit hawkbit-ui
 
-      - name: Wait for hawkBit server and UI health
+      - name: Run Playwright OTA profile spec
         run: |
           set -euo pipefail
-          python3 - <<'PY'
-          import base64
-          import os
-          import ssl
-          import sys
-          import time
-          import urllib.error
-          import urllib.request
-
-          domain = os.environ["CRA_DOMAIN"]
-          ctx = ssl.create_default_context(cafile="secrets/tls/ca.crt")
-
-          kv = {}
-          with open("secrets/hawkbit.properties", "r", encoding="utf-8") as fh:
-              for line in fh:
-                  line = line.strip()
-                  if not line or line.startswith("#") or "=" not in line:
-                      continue
-                  k, v = line.split("=", 1)
-                  kv[k.strip()] = v.strip()
-
-          pw = kv.get("hawkbit.security.user.admin.password", "").removeprefix("{noop}")
-          user = "admin"
-          if not pw:
-              pw = kv.get("hawkbit.security.user.cra-admin.password", "").removeprefix("{noop}")
-              user = "cra-admin"
-          if not pw:
-              pw = kv.get("spring.security.user.password", "").removeprefix("{noop}")
-              user = kv.get("spring.security.user.name", "admin") or "admin"
-          if not pw:
-              sys.exit("Missing hawkBit password in secrets/hawkbit.properties")
-
-          auth = "Basic " + base64.b64encode(f"{user}:{pw}".encode("utf-8")).decode("ascii")
-
-          for url, hdrs, label in [
-              (f"https://ota.{domain}/rest/v1/softwaremoduletypes", {"Authorization": auth, "Accept": "application/json"}, "hawkBit Management API"),
-              (f"https://ota-ui.{domain}/", {}, "hawkBit UI"),
-          ]:
-              ready = False
-              last_err = None
-              for _ in range(90):
-                  req = urllib.request.Request(url, headers=hdrs)
-                  try:
-                      with urllib.request.urlopen(req, context=ctx, timeout=10) as resp:
-                          if 200 <= resp.status < 400:
-                              print(f"OK: {label} ({url}) -> HTTP {resp.status}")
-                              ready = True
-                              break
-                  except urllib.error.HTTPError as e:
-                      last_err = f"HTTP {e.code}"
-                  except Exception as e:
-                      last_err = str(e)
-                  time.sleep(3)
-              if not ready:
-                  sys.exit(f"Timed out waiting for {label} ({url}): {last_err}")
-          PY
-
-      - name: Verify hawkBit artifact upload, distribution set creation, and DDI polling
-        run: |
-          set -euo pipefail
-          python3 - <<'PY'
-          import base64
-          import hashlib
-          import json
-          import os
-          import ssl
-          import sys
-          import urllib.error
-          import urllib.request
-          import uuid
-
-          domain = os.environ["CRA_DOMAIN"]
-          ctx = ssl.create_default_context(cafile="secrets/tls/ca.crt")
-
-          kv = {}
-          with open("secrets/hawkbit.properties", "r", encoding="utf-8") as fh:
-              for line in fh:
-                  line = line.strip()
-                  if not line or line.startswith("#") or "=" not in line:
-                      continue
-                  k, v = line.split("=", 1)
-                  kv[k.strip()] = v.strip()
-
-          pw = kv.get("hawkbit.security.user.admin.password", "").removeprefix("{noop}")
-          user = "admin"
-          if not pw:
-              pw = kv.get("hawkbit.security.user.cra-admin.password", "").removeprefix("{noop}")
-              user = "cra-admin"
-          if not pw:
-              pw = kv.get("spring.security.user.password", "").removeprefix("{noop}")
-              user = kv.get("spring.security.user.name", "admin") or "admin"
-          auth = "Basic " + base64.b64encode(f"{user}:{pw}".encode("utf-8")).decode("ascii")
-
-          def api(method, url, payload=None, headers=None):
-              hdrs = {"Accept": "application/json"}
-              if headers:
-                  hdrs.update(headers)
-              data = None
-              if payload is not None:
-                  data = json.dumps(payload).encode("utf-8")
-                  hdrs["Content-Type"] = "application/json"
-              req = urllib.request.Request(url, data=data, headers=hdrs, method=method)
-              try:
-                  with urllib.request.urlopen(req, context=ctx, timeout=20) as resp:
-                      return resp.status, resp.read().decode("utf-8", errors="replace")
-              except urllib.error.HTTPError as e:
-                  return e.code, e.read().decode("utf-8", errors="replace")
-
-          mgmt = f"https://ota.{domain}"
-          ddi = f"https://ota-ddi.{domain}"
-          mgmt_hdr = {"Authorization": auth}
-
-          # 1. Create software module
-          code, body = api("POST", f"{mgmt}/rest/v1/softwaremodules", [{
-              "name": "demo-gw-os",
-              "version": "1.0.0",
-              "type": "os",
-              "vendor": "crakit-e2e",
-              "description": "E2E OTA firmware image",
-          }], mgmt_hdr)
-          if code != 201:
-              sys.exit(f"Create software module failed: HTTP {code}: {body}")
-          sm_id = json.loads(body)[0]["id"]
-          print("Created software module id:", sm_id)
-
-          # 2. Upload firmware artifact via multipart/form-data
-          fw_bytes = os.urandom(65536)
-          fw_sha256 = hashlib.sha256(fw_bytes).hexdigest()
-          boundary = "----crakitE2E" + uuid.uuid4().hex
-          mp_body = (
-              f"--{boundary}\r\n"
-              f'Content-Disposition: form-data; name="file"; filename="demo-gw-1.0.0.raucb"\r\n'
-              f"Content-Type: application/octet-stream\r\n\r\n"
-          ).encode("utf-8") + fw_bytes + f"\r\n--{boundary}--\r\n".encode("utf-8")
-          up_req = urllib.request.Request(
-              f"{mgmt}/rest/v1/softwaremodules/{sm_id}/artifacts",
-              data=mp_body,
-              headers={
-                  "Authorization": auth,
-                  "Accept": "application/json",
-                  "Content-Type": f"multipart/form-data; boundary={boundary}",
-              },
-              method="POST",
-          )
-          try:
-              with urllib.request.urlopen(up_req, context=ctx, timeout=30) as resp:
-                  up_code = resp.status
-                  up_raw = resp.read().decode("utf-8", errors="replace")
-          except urllib.error.HTTPError as e:
-              sys.exit(f"Artifact upload failed: HTTP {e.code}: {e.read().decode('utf-8', errors='replace')}")
-          up_data = json.loads(up_raw)
-          if up_code != 201 or up_data.get("hashes", {}).get("sha256") != fw_sha256:
-              sys.exit(f"Artifact upload failed or SHA-256 mismatch: HTTP {up_code}: {up_data}")
-          print("Uploaded artifact verified SHA-256:", fw_sha256)
-
-          # 3. Create distribution set containing the module
-          code, body = api("POST", f"{mgmt}/rest/v1/distributionsets", [{
-              "name": "demo-gw-release",
-              "version": "1.0.0",
-              "type": "os",
-              "description": "E2E distribution set",
-              "modules": [{"id": sm_id}],
-          }], mgmt_hdr)
-          if code != 201:
-              sys.exit(f"Create distribution set failed: HTTP {code}: {body}")
-          ds_id = json.loads(body)[0]["id"]
-          print("Created distribution set id:", ds_id)
-
-          # 4. Enable target security token auth, create target, assign DS, and poll DDI
-          code, body = api(
-              "PUT",
-              f"{mgmt}/rest/v1/system/configs/authentication.targettoken.enabled",
-              {"value": True},
-              mgmt_hdr,
-          )
-          if code not in (200, 204):
-              sys.exit(f"Enable target token auth failed: HTTP {code}: {body}")
-
-          code, body = api("POST", f"{mgmt}/rest/v1/targets", [{
-              "controllerId": "demo-gw-001",
-              "name": "Demo Gateway 001",
-          }], mgmt_hdr)
-          if code != 201:
-              sys.exit(f"Create target failed: HTTP {code}: {body}")
-          target_token = json.loads(body)[0].get("securityToken", "")
-          if not target_token:
-              sys.exit(f"Missing target securityToken: {body}")
-
-          code, body = api(
-              "POST",
-              f"{mgmt}/rest/v1/targets/demo-gw-001/assignedDS",
-              {"id": ds_id},
-              mgmt_hdr,
-          )
-          if code != 200:
-              sys.exit(f"Assign distribution set failed: HTTP {code}: {body}")
-
-          code, body = api(
-              "GET",
-              f"{ddi}/DEFAULT/controller/v1/demo-gw-001",
-              headers={"Authorization": f"TargetToken {target_token}"},
-          )
-          if code != 200:
-              sys.exit(f"DDI controller poll failed: HTTP {code}: {body}")
-          ddi_json = json.loads(body)
-          if "deploymentBase" not in ddi_json.get("_links", {}):
-              sys.exit(f"DDI response missing deploymentBase link: {ddi_json}")
-          print("hawkBit DDI polling verified with deploymentBase link.")
-
-          # 5. Confirm Traefik hawkbit-ddi route blocks Management API paths
-          code, _ = api("GET", f"{ddi}/rest/v1/targets", headers=mgmt_hdr)
-          if code != 404:
-              sys.exit(f"Expected 404 on management path via ota-ddi host, got HTTP {code}")
-          print("Traefik ota-ddi path isolation verified (HTTP 404 on /rest/v1/targets).")
-          PY
+          export CRAKIT_DIR="$(pwd)"
+          export CRA_CA_CERT="$(pwd)/secrets/tls/ca.crt"
+          export CRA_PROFILES="ota"
+          cd tests/e2e
+          npm ci
+          npx playwright install --with-deps chromium
+          npx playwright test --project=profile-ota
 
       - name: Collect diagnostics on failure
         if: failure() && steps.checkout.outcome == 'success'
         run: |
           docker compose --profile local-ca --profile ota ps -a || true
-          docker compose --profile local-ca --profile ota logs --no-color --tail=400 hawkbit || true
+          docker compose --profile local-ca --profile ota logs --no-color --tail=200 hawkbit || true
           docker compose --profile local-ca --profile ota logs --no-color --tail=80 hawkbit-ui hawkbit-db traefik step-ca || true
+
+      - name: Upload Playwright failure artifacts
+        if: failure() && steps.checkout.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-profile-ota-artifacts
+          path: |
+            tests/e2e/test-results/
+            tests/e2e/playwright-report/
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Tear down compose stack
         if: always() && steps.checkout.outcome == 'success'
@@ -351,16 +153,20 @@ jobs:
           go-version: "1.24"
           cache: false
 
-      - name: Build and install static crakit binary
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: tests/e2e/package-lock.json
+
+      - name: Build crakit, configure TLS, and start gitea profile
         run: |
           set -euo pipefail
           CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o "$RUNNER_TEMP/crakit" ./cmd/crakit
           sudo install -m 0755 "$RUNNER_TEMP/crakit" /usr/local/bin/crakit
           rm -f "$RUNNER_TEMP/crakit"
 
-      - name: Configure /etc/hosts and bind Traefik to 127.0.0.1
-        run: |
-          set -euo pipefail
           echo "127.0.0.1 git.${CRA_DOMAIN} ci.${CRA_DOMAIN} ci-grpc.${CRA_DOMAIN}" \
             | sudo tee -a /etc/hosts >/dev/null
           cat > docker-compose.override.yml <<'YAML'
@@ -371,73 +177,48 @@ jobs:
                 - "127.0.0.1:443:443"
           YAML
 
-      - name: Initialize secrets, local TLS cert, and start gitea profile
-        run: |
-          set -euo pipefail
           crakit init
-          for f in \
-            secrets/gitea-db.pass \
-            secrets/woodpecker-agent.secret \
-            secrets/woodpecker-gitea.secret \
-            secrets/step-ca-init-password; do
-            if [ -s "$f" ]; then
-              val=$(tr -d '\r\n' < "$f")
-              [ -n "$val" ] && printf '::add-mask::%s\n' "$val"
-            fi
+          for f in secrets/gitea-db.pass secrets/woodpecker-agent.secret secrets/woodpecker-gitea.secret secrets/step-ca-init-password; do
+            [ -s "$f" ] && printf '::add-mask::%s\n' "$(tr -d '\r\n' < "$f")"
           done
 
           docker compose --profile local-ca up -d step-ca
           crakit bootstrap-tls
           sudo cp ./secrets/tls/ca.crt /usr/local/share/ca-certificates/crakit-local-ca.crt
           sudo update-ca-certificates
+          if ! command -v certutil >/dev/null 2>&1; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq libnss3-tools
+          fi
 
           docker compose --profile local-ca --profile gitea up -d traefik gitea-db gitea woodpecker-server
 
-      - name: Verify Gitea and Woodpecker server health (no on-host woodpecker-agent)
+      - name: Run Playwright Gitea profile spec
         run: |
           set -euo pipefail
-          for i in $(seq 1 60); do
-            if curl -sfS --cacert ./secrets/tls/ca.crt "https://git.${CRA_DOMAIN}/api/healthz" >/dev/null 2>&1; then
-              echo "OK: Gitea /api/healthz"
-              break
-            fi
-            if [ "$i" -eq 60 ]; then
-              echo "ERROR: Gitea did not become healthy in time." >&2
-              exit 1
-            fi
-            sleep 3
-          done
-
-          # Check Woodpecker server healthz (HTTP 200 or 204) and /version via Traefik
-          for i in $(seq 1 60); do
-            wp_code=$(curl -sS --cacert ./secrets/tls/ca.crt -o /dev/null -w '%{http_code}' "https://ci.${CRA_DOMAIN}/healthz" || echo "000")
-            if [ "$wp_code" = "200" ] || [ "$wp_code" = "204" ]; then
-              echo "OK: Woodpecker /healthz (HTTP $wp_code)"
-              break
-            fi
-            if [ "$i" -eq 60 ]; then
-              echo "ERROR: Woodpecker server did not become healthy in time (last HTTP $wp_code)." >&2
-              exit 1
-            fi
-            sleep 3
-          done
-
-          curl -sfS --cacert ./secrets/tls/ca.crt "https://ci.${CRA_DOMAIN}/version" | grep -q '"version"'
-          echo "OK: Woodpecker /version returned version metadata."
-
-          # Verify Gitea DB is healthy and Woodpecker stays running with no co-located agent
-          docker compose --profile gitea exec -T gitea-db pg_isready -U gitea -d gitea
-          if docker ps --format '{{.Names}}' | grep -qi 'woodpecker-agent'; then
-            echo "ERROR: woodpecker-agent must stay off-host per AGENTS.md." >&2
-            exit 1
-          fi
-          echo "Verified no woodpecker-agent container is running on host."
+          export CRAKIT_DIR="$(pwd)"
+          export CRA_CA_CERT="$(pwd)/secrets/tls/ca.crt"
+          export CRA_PROFILES="gitea"
+          cd tests/e2e
+          npm ci
+          npx playwright install --with-deps chromium
+          npx playwright test --project=profile-gitea
 
       - name: Collect diagnostics on failure
         if: failure() && steps.checkout.outcome == 'success'
         run: |
           docker compose --profile local-ca --profile gitea ps -a || true
           docker compose --profile local-ca --profile gitea logs --no-color --tail=80 || true
+
+      - name: Upload Playwright failure artifacts
+        if: failure() && steps.checkout.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-profile-gitea-artifacts
+          path: |
+            tests/e2e/test-results/
+            tests/e2e/playwright-report/
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Tear down compose stack
         if: always() && steps.checkout.outcome == 'success'
@@ -455,13 +236,7 @@ jobs:
       - name: Free runner disk space and ensure 4 GiB swap
         run: |
           set -euo pipefail
-          df -h /
-          sudo rm -rf \
-            /usr/share/dotnet \
-            /usr/local/lib/android \
-            /opt/ghc \
-            /opt/hostedtoolcache/CodeQL \
-            /usr/local/share/boost
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
           swap_kb=$(awk '/^SwapTotal:/ {print $2}' /proc/meminfo)
           if [ "${swap_kb:-0}" -lt 4194304 ]; then
             sudo fallocate -l 4G /swapfile-e2e || sudo dd if=/dev/zero of=/swapfile-e2e bs=1M count=4096 status=none
@@ -469,8 +244,6 @@ jobs:
             sudo mkswap /swapfile-e2e
             sudo swapon /swapfile-e2e
           fi
-          df -h /
-          free -h
 
       - name: Checkout crakit
         id: checkout
@@ -482,16 +255,20 @@ jobs:
           go-version: "1.24"
           cache: false
 
-      - name: Build and install static crakit binary
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: tests/e2e/package-lock.json
+
+      - name: Build crakit, configure TLS, and start gitlab profile
         run: |
           set -euo pipefail
           CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o "$RUNNER_TEMP/crakit" ./cmd/crakit
           sudo install -m 0755 "$RUNNER_TEMP/crakit" /usr/local/bin/crakit
           rm -f "$RUNNER_TEMP/crakit"
 
-      - name: Configure /etc/hosts and bind Traefik to 127.0.0.1
-        run: |
-          set -euo pipefail
           echo "127.0.0.1 git.${CRA_DOMAIN}" | sudo tee -a /etc/hosts >/dev/null
           cat > docker-compose.override.yml <<'YAML'
           services:
@@ -501,52 +278,48 @@ jobs:
                 - "127.0.0.1:443:443"
           YAML
 
-      - name: Initialize secrets, local TLS cert, and start gitlab profile
-        run: |
-          set -euo pipefail
           crakit init
           for f in secrets/gitlab-root.pass secrets/step-ca-init-password; do
-            if [ -s "$f" ]; then
-              val=$(tr -d '\r\n' < "$f")
-              [ -n "$val" ] && printf '::add-mask::%s\n' "$val"
-            fi
+            [ -s "$f" ] && printf '::add-mask::%s\n' "$(tr -d '\r\n' < "$f")"
           done
 
           docker compose --profile local-ca up -d step-ca
           crakit bootstrap-tls
           sudo cp ./secrets/tls/ca.crt /usr/local/share/ca-certificates/crakit-local-ca.crt
           sudo update-ca-certificates
+          if ! command -v certutil >/dev/null 2>&1; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq libnss3-tools
+          fi
 
           docker compose --profile local-ca --profile gitlab up -d traefik gitlab gitlab-runner
 
-      - name: Wait for GitLab readiness and verify Traefik HTTPS route and runner
+      - name: Run Playwright GitLab profile spec
         run: |
           set -euo pipefail
-          echo "Waiting for GitLab omnibus boot and https://git.${CRA_DOMAIN}/users/sign_in..."
-          for i in $(seq 1 120); do
-            code=$(curl -sS --cacert ./secrets/tls/ca.crt -o /dev/null -w '%{http_code}' "https://git.${CRA_DOMAIN}/users/sign_in" || echo "000")
-            if [ "$code" = "200" ]; then
-              echo "OK: GitLab sign-in page reachable via Traefik (HTTP 200)."
-              break
-            fi
-            if [ "$i" -eq 120 ]; then
-              echo "ERROR: GitLab did not become ready in time (last HTTP $code)." >&2
-              exit 1
-            fi
-            sleep 10
-          done
-
-          docker compose --profile gitlab exec -T gitlab curl -sfS http://127.0.0.1:3000/-/readiness | grep -q '"status":"ok"'
-          echo "OK: GitLab internal /-/readiness returned status ok."
-
-          docker compose --profile gitlab exec -T gitlab-runner gitlab-runner --version
-          echo "OK: gitlab-runner container is running."
+          export CRAKIT_DIR="$(pwd)"
+          export CRA_CA_CERT="$(pwd)/secrets/tls/ca.crt"
+          export CRA_PROFILES="gitlab"
+          cd tests/e2e
+          npm ci
+          npx playwright install --with-deps chromium
+          npx playwright test --project=profile-gitlab
 
       - name: Collect diagnostics on failure
         if: failure() && steps.checkout.outcome == 'success'
         run: |
           docker compose --profile local-ca --profile gitlab ps -a || true
           docker compose --profile local-ca --profile gitlab logs --no-color --tail=80 || true
+
+      - name: Upload Playwright failure artifacts
+        if: failure() && steps.checkout.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-profile-gitlab-artifacts
+          path: |
+            tests/e2e/test-results/
+            tests/e2e/playwright-report/
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Tear down compose stack
         if: always() && steps.checkout.outcome == 'success'
@@ -564,12 +337,7 @@ jobs:
       - name: Free runner disk space and ensure 4 GiB swap
         run: |
           set -euo pipefail
-          sudo rm -rf \
-            /usr/share/dotnet \
-            /usr/local/lib/android \
-            /opt/ghc \
-            /opt/hostedtoolcache/CodeQL \
-            /usr/local/share/boost
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
           swap_kb=$(awk '/^SwapTotal:/ {print $2}' /proc/meminfo)
           if [ "${swap_kb:-0}" -lt 4194304 ]; then
             sudo fallocate -l 4G /swapfile-e2e || sudo dd if=/dev/zero of=/swapfile-e2e bs=1M count=4096 status=none
@@ -588,16 +356,20 @@ jobs:
           go-version: "1.24"
           cache: false
 
-      - name: Build and install static crakit binary
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: tests/e2e/package-lock.json
+
+      - name: Build crakit, configure SSO, and start services
         run: |
           set -euo pipefail
           CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o "$RUNNER_TEMP/crakit" ./cmd/crakit
           sudo install -m 0755 "$RUNNER_TEMP/crakit" /usr/local/bin/crakit
           rm -f "$RUNNER_TEMP/crakit"
 
-      - name: Configure /etc/hosts and bind Traefik to 127.0.0.1
-        run: |
-          set -euo pipefail
           echo "127.0.0.1 ${CRA_DOMAIN} grafana.${CRA_DOMAIN} auth.${CRA_DOMAIN} sbom.${CRA_DOMAIN} sbom-api.${CRA_DOMAIN}" \
             | sudo tee -a /etc/hosts >/dev/null
           cat > docker-compose.override.yml <<'YAML'
@@ -608,16 +380,10 @@ jobs:
                 - "127.0.0.1:443:443"
           YAML
 
-      - name: Initialize SSO config, provision Authelia admin hash, and start services
-        run: |
-          set -euo pipefail
           crakit init
           sed -i 's/^SSO_ENABLED=.*/SSO_ENABLED=true/' .env
           echo "COMPOSE_PROFILES=sso" >> .env
           crakit render
-
-          # Verify Traefik dynamic config wired authelia-auth onto Grafana and Gitea routers
-          grep -q '"authelia-auth"' config/traefik/dynamic.yml
 
           for f in \
             secrets/sso-admin.pass \
@@ -626,12 +392,10 @@ jobs:
             secrets/authelia-storage.key \
             secrets/authelia-oidc-hmac.secret \
             secrets/dtrack-db.pass \
+            secrets/dtrack-admin.pass \
             secrets/grafana-admin.pass \
             secrets/step-ca-init-password; do
-            if [ -s "$f" ]; then
-              val=$(tr -d '\r\n' < "$f")
-              [ -n "$val" ] && printf '::add-mask::%s\n' "$val"
-            fi
+            [ -s "$f" ] && printf '::add-mask::%s\n' "$(tr -d '\r\n' < "$f")"
           done
 
           authelia_img=$(awk -F= '/^AUTHELIA_IMAGE=/{print $2}' .env)
@@ -642,171 +406,104 @@ jobs:
             | awk '/^Digest:/{print $2} /^\$argon2/{print $1}' | head -n1)
           test -n "$argon_hash"
 
-          ARGON_HASH="$argon_hash" python3 - <<'PY'
-          import os
-          domain = os.environ["CRA_DOMAIN"]
-          h = os.environ["ARGON_HASH"]
-          content = (
-              "users:\n"
-              "  admin:\n"
-              '    displayname: "CRA Admin"\n'
-              f'    email: "admin@{domain}"\n'
-              '    groups: ["admins"]\n'
-              f'    password: "{h}"\n'
-          )
-          if os.path.exists("secrets/authelia-users.yml"):
-              os.chmod("secrets/authelia-users.yml", 0o600)
-          with open("secrets/authelia-users.yml", "w", encoding="utf-8") as fh:
-              fh.write(content)
-          os.chmod("secrets/authelia-users.yml", 0o444)
-          PY
+          cat > secrets/authelia-users.yml.tmp <<EOF
+          users:
+            admin:
+              displayname: "CRA Admin"
+              email: "admin@${CRA_DOMAIN}"
+              groups: ["admins"]
+              password: "${argon_hash}"
+          EOF
+          chmod 0444 secrets/authelia-users.yml.tmp
+          mv -f secrets/authelia-users.yml.tmp secrets/authelia-users.yml
 
           docker compose --profile local-ca up -d step-ca
           crakit bootstrap-tls
           sudo cp ./secrets/tls/ca.crt /usr/local/share/ca-certificates/crakit-local-ca.crt
           sudo update-ca-certificates
+          if ! command -v certutil >/dev/null 2>&1; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq libnss3-tools
+          fi
 
           docker compose --profile local-ca --profile sso --profile observability up -d \
             traefik authelia grafana dtrack-db dtrack-apiserver dtrack-frontend
 
-      - name: Verify Authelia ForwardAuth, OIDC discovery, and DT v5 OIDC integration
-        run: |
-          set -euo pipefail
           for i in $(seq 1 60); do
-            if curl -sfS --cacert ./secrets/tls/ca.crt "https://auth.${CRA_DOMAIN}/api/health" >/dev/null 2>&1; then
-              echo "OK: Authelia /api/health"
-              break
-            fi
-            if [ "$i" -eq 60 ]; then
-              echo "ERROR: Authelia did not become healthy." >&2
-              exit 1
-            fi
+            curl -sfS --cacert ./secrets/tls/ca.crt "https://auth.${CRA_DOMAIN}/api/health" >/dev/null 2>&1 && break
+            [ "$i" -eq 60 ] && { echo "ERROR: Authelia not ready" >&2; exit 1; }
             sleep 2
           done
-
           for i in $(seq 1 90); do
-            if curl -sfS --cacert ./secrets/tls/ca.crt "https://sbom-api.${CRA_DOMAIN}/api/version" >/dev/null 2>&1; then
-              echo "OK: Dependency-Track API /api/version"
-              break
-            fi
-            if [ "$i" -eq 90 ]; then
-              echo "ERROR: Dependency-Track API did not become healthy." >&2
-              exit 1
-            fi
+            curl -sfS --cacert ./secrets/tls/ca.crt "https://sbom-api.${CRA_DOMAIN}/api/version" >/dev/null 2>&1 && break
+            [ "$i" -eq 90 ] && { echo "ERROR: Dependency-Track API not ready" >&2; exit 1; }
             sleep 5
           done
+          crakit bootstrap-dtrack || true
+          # Map Authelia admins OIDC group to Dependency-Track Administrators team for browser OIDC verification.
+          NODE_EXTRA_CA_CERTS="$(pwd)/secrets/tls/ca.crt" node --input-type=module - <<'NODE'
+          import fs from "node:fs";
+          const domain = process.env.CRA_DOMAIN || "cra.local";
+          const base = `https://sbom-api.${domain}`;
+          const pw = fs.readFileSync("secrets/dtrack-admin.pass", "utf8").trim();
+          const lresp = await fetch(`${base}/api/v1/user/login`, {
+            method: "POST",
+            headers: { "Content-Type": "application/x-www-form-urlencoded" },
+            body: new URLSearchParams({ username: "admin", password: pw }),
+          });
+          if (!lresp.ok) throw new Error(`DT login failed: ${lresp.status}`);
+          const jwt = (await lresp.text()).trim();
+          const hdrs = { Authorization: `Bearer ${jwt}`, "Content-Type": "application/json", Accept: "application/json" };
+          let groupUuid = "";
+          const gput = await fetch(`${base}/api/v1/oidc/group`, { method: "PUT", headers: hdrs, body: JSON.stringify({ name: "admins" }) });
+          if (gput.ok) {
+            groupUuid = (await gput.json()).uuid || "";
+          } else {
+            const glist = await (await fetch(`${base}/api/v1/oidc/group`, { headers: hdrs })).json();
+            groupUuid = (glist.find((g) => g.name === "admins") || {}).uuid || "";
+          }
+          const teams = await (await fetch(`${base}/api/v1/team`, { headers: hdrs })).json();
+          const adminTeam = teams.find((t) => t.name === "Administrators");
+          if (groupUuid && adminTeam?.uuid) {
+            await fetch(`${base}/api/v1/oidc/mapping`, {
+              method: "PUT",
+              headers: hdrs,
+              body: JSON.stringify({ team: adminTeam.uuid, group: groupUuid }),
+            });
+          }
+          NODE
 
-          python3 - <<'PY'
-          import http.cookiejar
-          import json
-          import os
-          import ssl
-          import sys
-          import time
-          import urllib.error
-          import urllib.request
-
-          domain = os.environ["CRA_DOMAIN"]
-          ctx = ssl.create_default_context(cafile="secrets/tls/ca.crt")
-
-          # 1. Verify Authelia OIDC discovery + JWKS
-          with urllib.request.urlopen(
-              f"https://auth.{domain}/.well-known/openid-configuration",
-              context=ctx,
-              timeout=15,
-          ) as resp:
-              oidc = json.loads(resp.read().decode("utf-8"))
-          if oidc.get("issuer") != f"https://auth.{domain}":
-              sys.exit(f"Unexpected OIDC issuer: {oidc}")
-          jwks_uri = oidc.get("jwks_uri", "")
-          if not jwks_uri:
-              sys.exit(f"Missing jwks_uri in OIDC discovery: {oidc}")
-          with urllib.request.urlopen(jwks_uri, context=ctx, timeout=15) as resp:
-              jwks = json.loads(resp.read().decode("utf-8"))
-          if not jwks.get("keys"):
-              sys.exit(f"Authelia JWKS returned no keys: {jwks}")
-          print("OK: Authelia OIDC discovery and JWKS verified.")
-
-          # 2. Verify Traefik ForwardAuth redirects unauthenticated Grafana request to Authelia
-          class NoRedirect(urllib.request.HTTPRedirectHandler):
-              def redirect_request(self, req, fp, code, msg, headers, newurl):
-                  return None
-
-          no_redir = urllib.request.build_opener(
-              urllib.request.HTTPSHandler(context=ctx),
-              NoRedirect(),
-          )
-          try:
-              req = urllib.request.Request(f"https://grafana.{domain}/", headers={"Accept": "text/html"})
-              no_redir.open(req, timeout=15)
-              sys.exit("Expected 302/401 ForwardAuth response on unauthenticated Grafana request")
-          except urllib.error.HTTPError as e:
-              loc = e.headers.get("Location", "")
-              if e.code not in (302, 401) or not loc.startswith(f"https://auth.{domain}/"):
-                  sys.exit(f"Unexpected ForwardAuth response: HTTP {e.code}, Location={loc}")
-              print(f"OK: Unauthenticated Grafana request blocked (HTTP {e.code}) -> Authelia:", loc)
-
-          # 3. Authenticate with Authelia firstfactor and verify ForwardAuth passes to Grafana
-          with open("secrets/sso-admin.pass", "r", encoding="utf-8") as fh:
-              sso_pw = fh.read().strip()
-
-          jar = http.cookiejar.CookieJar()
-          authed = urllib.request.build_opener(
-              urllib.request.HTTPSHandler(context=ctx),
-              urllib.request.HTTPCookieProcessor(jar),
-          )
-          login_req = urllib.request.Request(
-              f"https://auth.{domain}/api/firstfactor",
-              data=json.dumps({"username": "admin", "password": sso_pw}).encode("utf-8"),
-              headers={"Content-Type": "application/json", "Accept": "application/json"},
-              method="POST",
-          )
-          with authed.open(login_req, timeout=15) as resp:
-              if resp.status != 200:
-                  sys.exit(f"Authelia login failed: HTTP {resp.status}")
-          print("OK: Authenticated admin session against Authelia.")
-
-          # Retry briefly in case Grafana is still warming up, then verify ForwardAuth identity
-          g_user = None
-          last_err = None
-          for _ in range(15):
-              try:
-                  with authed.open(f"https://grafana.{domain}/api/user", timeout=20) as resp:
-                      if resp.status == 200:
-                          g_user = json.loads(resp.read().decode("utf-8"))
-                          break
-              except Exception as exc:
-                  last_err = exc
-              time.sleep(2)
-          if not g_user or g_user.get("login") != "admin":
-              sys.exit(f"Grafana ForwardAuth did not authenticate admin: user={g_user} err={last_err}")
-          print("OK: Grafana ForwardAuth verified for user:", g_user.get("login"))
-
-          # 4. Verify Dependency-Track frontend and OIDC configuration/availability
-          with urllib.request.urlopen(f"https://sbom.{domain}/", context=ctx, timeout=15) as resp:
-              if resp.status != 200:
-                  sys.exit(f"DT frontend failed: HTTP {resp.status}")
-          with urllib.request.urlopen(
-              f"https://sbom-api.{domain}/api/v1/oidc/available",
-              context=ctx,
-              timeout=15,
-          ) as resp:
-              oidc_avail = resp.read().decode("utf-8").strip().lower()
-          if oidc_avail != "true":
-              sys.exit(f"DT v5 /api/v1/oidc/available expected 'true', got: {oidc_avail!r}")
-          print("OK: Dependency-Track v5 OIDC availability verified.")
-          PY
+      - name: Run Playwright SSO specs
+        run: |
+          set -euo pipefail
+          export CRAKIT_DIR="$(pwd)"
+          export CRA_CA_CERT="$(pwd)/secrets/tls/ca.crt"
+          export CRA_PROFILES="sso,observability"
+          cd tests/e2e
+          npm ci
+          npx playwright install --with-deps chromium
+          npx playwright test --project=authelia-sso --project=core tests/01-authelia-sso.spec.mjs tests/05-dtrack-ui.spec.mjs
 
       - name: Collect diagnostics on failure
         if: failure() && steps.checkout.outcome == 'success'
         run: |
-          docker compose --profile local-ca --profile sso ps -a || true
-          docker compose --profile local-ca --profile sso logs --no-color --tail=80 || true
+          docker compose --profile local-ca --profile sso --profile observability ps -a || true
+          docker compose --profile local-ca --profile sso --profile observability logs --no-color --tail=80 || true
+
+      - name: Upload Playwright failure artifacts
+        if: failure() && steps.checkout.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-profile-sso-artifacts
+          path: |
+            tests/e2e/test-results/
+            tests/e2e/playwright-report/
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Tear down compose stack
         if: always() && steps.checkout.outcome == 'success'
         run: |
-          docker compose --profile local-ca --profile sso down -v --remove-orphans || true
+          docker compose --profile local-ca --profile sso --profile observability down -v --remove-orphans || true
 
   # =========================================================================
   # 5. oscrat-worker — oscrat-jobrunner scan jobs (syft, grype, oscap-report)
@@ -840,12 +537,12 @@ jobs:
           go-version: "1.24"
           cache: false
 
-      - name: Build and install static crakit binary
-        run: |
-          set -euo pipefail
-          CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o "$RUNNER_TEMP/crakit" ./cmd/crakit
-          sudo install -m 0755 "$RUNNER_TEMP/crakit" /usr/local/bin/crakit
-          rm -f "$RUNNER_TEMP/crakit"
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: crakit/tests/e2e/package-lock.json
 
       - name: Log in to GHCR
         uses: docker/login-action@v3
@@ -854,17 +551,28 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Pull published OSCRAT frontend and jobrunner images and seed Grype DB
+      - name: Cache prisma@6.7.0 CLI
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/crakit-e2e-prisma
+          key: prisma-6.7.0-linux-amd64
+
+      - name: Build crakit, pull OSCRAT images, seed Grype DB, and start oscrat-worker
         run: |
           set -euo pipefail
+          CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o "$RUNNER_TEMP/crakit" ./cmd/crakit
+          sudo install -m 0755 "$RUNNER_TEMP/crakit" /usr/local/bin/crakit
+          rm -f "$RUNNER_TEMP/crakit"
+
           fe_img="ghcr.io/${{ github.repository_owner }}/oscrat-frontend:${OSCRAT_REF:0:7}"
           jr_img="ghcr.io/${{ github.repository_owner }}/oscrat-jobrunner:${OSCRAT_REF:0:7}"
           docker pull "$fe_img"
           docker pull "$jr_img"
           echo "OSCRAT_FRONTEND_IMAGE=$fe_img" >> "$GITHUB_ENV"
           echo "OSCRAT_JOBRUNNER_IMAGE=$jr_img" >> "$GITHUB_ENV"
+          export OSCRAT_FRONTEND_IMAGE="$fe_img"
+          export OSCRAT_JOBRUNNER_IMAGE="$jr_img"
 
-          # Pre-seed Grype DB outside oscrat_internal (which is internal: true) so offline scans work.
           mkdir -p "$RUNNER_TEMP/grype-db"
           docker run --rm \
             -v "$RUNNER_TEMP/grype-db:/var/cache/grype" \
@@ -873,9 +581,6 @@ jobs:
             grype db update
           sudo chmod -R a+rwX "$RUNNER_TEMP/grype-db"
 
-      - name: Configure /etc/hosts, secrets, TLS, and start oscrat-worker stack
-        run: |
-          set -euo pipefail
           echo "127.0.0.1 oscrat.${CRA_DOMAIN}" | sudo tee -a /etc/hosts >/dev/null
           cat > docker-compose.override.yml <<YAML
           services:
@@ -892,10 +597,7 @@ jobs:
 
           crakit init
           for f in secrets/oscrat-db.pass secrets/oscrat-admin.pass secrets/step-ca-init-password; do
-            if [ -s "$f" ]; then
-              val=$(tr -d '\r\n' < "$f")
-              [ -n "$val" ] && printf '::add-mask::%s\n' "$val"
-            fi
+            [ -s "$f" ] && printf '::add-mask::%s\n' "$(tr -d '\r\n' < "$f")"
           done
 
           docker compose --profile local-ca up -d step-ca
@@ -904,24 +606,9 @@ jobs:
           sudo update-ca-certificates
 
           docker compose --profile local-ca up -d traefik oscrat-db
-
-      - name: Cache prisma@6.7.0 CLI
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/crakit-e2e-prisma
-          key: prisma-6.7.0-linux-amd64
-
-      - name: Apply OSCRAT Prisma migrations and start frontend and jobrunner
-        run: |
-          set -euo pipefail
           for i in $(seq 1 30); do
-            if docker compose exec -T oscrat-db pg_isready -U oscrat -d oscrat >/dev/null 2>&1; then
-              break
-            fi
-            if [ "$i" -eq 30 ]; then
-              echo "ERROR: oscrat-db did not become healthy." >&2
-              exit 1
-            fi
+            docker compose exec -T oscrat-db pg_isready -U oscrat -d oscrat >/dev/null 2>&1 && break
+            [ "$i" -eq 30 ] && { echo "ERROR: oscrat-db not ready" >&2; exit 1; }
             sleep 2
           done
 
@@ -933,7 +620,6 @@ jobs:
               "$NODE_TOOL_IMAGE" \
               sh -eu -c "CHECKPOINT_DISABLE=1 npm --prefix /prisma-cli install --no-save --no-audit --no-fund prisma@6.7.0 && chown -R $(id -u):$(id -g) /prisma-cli"
           fi
-
           prisma_dir="$(cd ../OSCRAT/packages/model/prisma && pwd)"
           docker run --rm \
             --network crakit_oscrat_internal \
@@ -949,257 +635,39 @@ jobs:
             '
 
           docker compose --profile oscrat-worker up -d oscrat-frontend oscrat-jobrunner
-
           for i in $(seq 1 60); do
-            if curl -sfS --cacert ./secrets/tls/ca.crt "https://oscrat.${CRA_DOMAIN}/api/health" >/dev/null 2>&1; then
-              echo "OK: OSCRAT /api/health"
-              break
-            fi
-            if [ "$i" -eq 60 ]; then
-              echo "ERROR: OSCRAT frontend did not become healthy." >&2
-              exit 1
-            fi
+            curl -sfS --cacert ./secrets/tls/ca.crt "https://oscrat.${CRA_DOMAIN}/api/health" >/dev/null 2>&1 && break
+            [ "$i" -eq 60 ] && { echo "ERROR: OSCRAT not ready" >&2; exit 1; }
             sleep 3
           done
 
-          # Verify syft, grype, and oscap-report binaries inside running jobrunner container
-          docker compose --profile oscrat-worker exec -T oscrat-jobrunner \
-            sh -eu -c 'syft version && grype version && oscap-report --version'
-
-      - name: Run end-to-end syft, grype, and oscap-report jobs through oscrat-jobrunner
+      - name: Run Playwright oscrat-worker profile spec
         run: |
           set -euo pipefail
-          python3 - <<'PY'
-          import http.cookiejar
-          import json
-          import os
-          import ssl
-          import sys
-          import time
-          import urllib.error
-          import urllib.parse
-          import urllib.request
-          import uuid
-
-          domain = os.environ["CRA_DOMAIN"]
-          base = f"https://oscrat.{domain}"
-          email = os.environ["OSCRAT_AUTH_EMAIL"]
-          team_slug = os.environ["OSCRAT_TEAM_SLUG"]
-
-          with open("secrets/oscrat-admin.pass", "r", encoding="utf-8") as fh:
-              password = fh.read().strip()
-
-          ctx = ssl.create_default_context(cafile="secrets/tls/ca.crt")
-          jar = http.cookiejar.CookieJar()
-          opener = urllib.request.build_opener(
-              urllib.request.HTTPSHandler(context=ctx),
-              urllib.request.HTTPCookieProcessor(jar),
-          )
-
-          def req_api(method, path, payload=None, form=None):
-              url = base + path
-              headers = {"Accept": "application/json"}
-              data = None
-              if payload is not None:
-                  data = json.dumps(payload).encode("utf-8")
-                  headers["Content-Type"] = "application/json"
-              elif form is not None:
-                  data = urllib.parse.urlencode(form).encode("utf-8")
-                  headers["Content-Type"] = "application/x-www-form-urlencoded"
-              req = urllib.request.Request(url, data=data, headers=headers, method=method)
-              try:
-                  with opener.open(req, timeout=30) as resp:
-                      return resp.status, resp.read().decode("utf-8", errors="replace")
-              except urllib.error.HTTPError as e:
-                  return e.code, e.read().decode("utf-8", errors="replace")
-
-          def upload_xml(path, filename, xml_text):
-              boundary = "----oscratE2E" + uuid.uuid4().hex
-              body = (
-                  f"--{boundary}\r\n"
-                  f'Content-Disposition: form-data; name="file"; filename="{filename}"\r\n'
-                  f"Content-Type: application/xml\r\n\r\n"
-                  f"{xml_text}\r\n"
-                  f"--{boundary}--\r\n"
-              ).encode("utf-8")
-              req = urllib.request.Request(
-                  base + path,
-                  data=body,
-                  headers={
-                      "Accept": "application/json",
-                      "Content-Type": f"multipart/form-data; boundary={boundary}",
-                  },
-                  method="POST",
-              )
-              try:
-                  with opener.open(req, timeout=30) as resp:
-                      return resp.status, resp.read().decode("utf-8", errors="replace")
-              except urllib.error.HTTPError as e:
-                  return e.code, e.read().decode("utf-8", errors="replace")
-
-          def wait_report(list_path, report_id, label):
-              for _ in range(60):
-                  code, body = req_api("GET", list_path)
-                  if code != 200:
-                      sys.exit(f"Poll {label} failed: HTTP {code}: {body}")
-                  items = json.loads(body).get("data", [])
-                  item = next((r for r in items if r.get("id") == report_id), None)
-                  if item:
-                      st = item.get("status") or (item.get("job") or {}).get("status")
-                      if st == "COMPLETED":
-                          print(f"OK: {label} report {report_id} COMPLETED")
-                          return item
-                      if st in ("FAILED", "CANCELLED"):
-                          sys.exit(f"{label} report {report_id} ended with {st}: {item}")
-                  time.sleep(3)
-              sys.exit(f"Timed out waiting for {label} report {report_id}")
-
-          # 1. Bootstrap user, session, team, product, and version (idempotent if crakit setup already bootstrapped)
-          code, body = req_api("POST", "/api/auth/join", payload={
-              "firstName": "CRA",
-              "lastName": "Admin",
-              "email": email,
-              "password": password,
-          })
-          if code != 201 and not (code == 400 and "already exists" in body.lower()):
-              sys.exit(f"Join failed: HTTP {code}: {body}")
-
-          code, body = req_api("GET", "/api/auth/csrf")
-          csrf = json.loads(body).get("csrfToken", "")
-          code, body = req_api("POST", "/api/auth/callback/credentials", form={
-              "csrfToken": csrf,
-              "email": email,
-              "password": password,
-              "json": "true",
-          })
-          if code != 200 or "error=" in body:
-              sys.exit(f"Login failed: HTTP {code}: {body}")
-
-          code, body = req_api("GET", "/api/teams")
-          existing_teams = json.loads(body).get("data", []) if code == 200 else []
-          if not any(t.get("slug") == team_slug for t in existing_teams):
-              code, body = req_api("POST", "/api/teams", payload={
-                  "name": team_slug,
-                  "type": "LIMITED_LIABILITY_COMPANY",
-                  "size": "SMALL_ENTERPRISE",
-                  "orgRole": "MANUFACTURER",
-                  "postalAddress": "1 CRA Lab Way, Brussels",
-                  "contactEmail": email,
-              })
-              if code != 200:
-                  sys.exit(f"Create team failed: HTTP {code}: {body}")
-
-          code, body = req_api("POST", f"/api/teams/{team_slug}/products", payload={
-              "name": "Demo Gateway",
-              "acronym": "DEMOGW",
-              "description": "Worker E2E product",
-              "type": "CONNECTED_DEVICE",
-              "productCategory": "DEFAULT",
-          })
-          if code not in (200, 201):
-              sys.exit(f"Create product failed: HTTP {code}: {body}")
-          product_id = json.loads(body)["data"]["id"]
-
-          code, body = req_api("POST", f"/api/teams/{team_slug}/products/{product_id}/versions", payload={
-              "version": "1.0.0",
-              "description": "Worker E2E version",
-              "status": "ACTIVE",
-          })
-          if code != 201:
-              sys.exit(f"Create version failed: HTTP {code}: {body}")
-          version_id = json.loads(body)["data"]["id"]
-          vbase = f"/api/teams/{team_slug}/products/{product_id}/versions/{version_id}"
-
-          # 2. FILE_IMPORT_SBOM (exercises syft convert)
-          cdx_xml = """<?xml version="1.0" encoding="UTF-8"?>
-          <bom xmlns="http://cyclonedx.org/schema/bom/1.5" version="1">
-            <metadata>
-              <component type="firmware">
-                <name>demo-gw</name>
-                <version>1.0.0</version>
-              </component>
-            </metadata>
-            <components>
-              <component type="library">
-                <name>openssl</name>
-                <version>3.0.13</version>
-                <purl>pkg:deb/debian/openssl@3.0.13-1</purl>
-              </component>
-            </components>
-          </bom>
-          """
-          code, body = upload_xml(f"{vbase}/sbom-reports/import", "demo-gw.cyclonedx.xml", cdx_xml)
-          if code != 201:
-              sys.exit(f"SBOM import enqueue failed: HTTP {code}: {body}")
-          sbom_report_id = json.loads(body)["data"]["id"]
-          sbom_done = wait_report(f"{vbase}/sbom-reports", sbom_report_id, "syft FILE_IMPORT_SBOM")
-          total_comp = (sbom_done.get("sbomData") or {}).get("overview", {}).get("totalComponents", 0)
-          if total_comp < 1:
-              sys.exit(f"Expected >= 1 SBOM component after syft import, got: {sbom_done}")
-
-          # 3. SBOM_REPORT_SCAN_VULNERABILITIES (exercises grype sbom:)
-          code, body = req_api(
-              "POST",
-              f"{vbase}/vulnerability-scan-reports/scan-sbom",
-              payload={"sbomReportId": sbom_report_id},
-          )
-          if code != 201:
-              sys.exit(f"Grype scan enqueue failed: HTTP {code}: {body}")
-          vuln_report_id = json.loads(body)["data"]["id"]
-          wait_report(f"{vbase}/vulnerability-scan-reports", vuln_report_id, "grype SBOM_REPORT_SCAN_VULNERABILITIES")
-
-          # 4. PROCESS_CONFIGURATION_SCAN (exercises oscap-report JSON + HTML)
-          xccdf_xml = """<?xml version="1.0" encoding="UTF-8"?>
-          <Benchmark xmlns="http://checklists.nist.gov/xccdf/1.2" id="xccdf_crakit_benchmark_e2e" resolved="1" xml:lang="en-US">
-            <status date="2026-01-01">accepted</status>
-            <title>crakit E2E Configuration Benchmark</title>
-            <description>E2E smoke benchmark.</description>
-            <version>1.0</version>
-            <model system="urn:xccdf:scoring:default"/>
-            <Profile id="xccdf_crakit_profile_e2e">
-              <title>E2E Profile</title>
-              <description>Single rule smoke profile.</description>
-              <select idref="xccdf_crakit_rule_ssh" selected="true"/>
-            </Profile>
-            <Rule id="xccdf_crakit_rule_ssh" selected="true" role="full" severity="medium">
-              <title>Verify SSH Hardening</title>
-              <description>E2E smoke check rule.</description>
-            </Rule>
-            <TestResult id="xccdf_crakit_testresult_e2e" start-time="2026-01-01T00:00:00Z" end-time="2026-01-01T00:00:01Z" version="1.0" test-system="cpe:/a:redhat:openscap:1.3.5">
-              <benchmark href="#xccdf_crakit_benchmark_e2e" id="xccdf_crakit_benchmark_e2e"/>
-              <title>E2E Configuration Scan</title>
-              <identity authenticated="false" privileged="false">e2e</identity>
-              <target>demo-gw</target>
-              <target-facts>
-                <fact name="urn:xccdf:fact:scanner:name" type="string">OpenSCAP</fact>
-                <fact name="urn:xccdf:fact:scanner:version" type="string">1.3.5</fact>
-              </target-facts>
-              <rule-result idref="xccdf_crakit_rule_ssh" role="full" time="2026-01-01T00:00:00Z" severity="medium" weight="1.0">
-                <result>pass</result>
-              </rule-result>
-              <score system="urn:xccdf:scoring:default" maximum="100.0">100.0</score>
-            </TestResult>
-          </Benchmark>
-          """
-          code, body = upload_xml(f"{vbase}/configuration-scan-reports/import", "demo-gw-xccdf.xml", xccdf_xml)
-          if code != 201:
-              sys.exit(f"Configuration scan enqueue failed: HTTP {code}: {body}")
-          cfg_report_id = json.loads(body)["data"]["id"]
-          cfg_done = wait_report(
-              f"{vbase}/configuration-scan-reports",
-              cfg_report_id,
-              "oscap-report PROCESS_CONFIGURATION_SCAN",
-          )
-          if (cfg_done.get("scanData") or {}).get("totalRules", 0) < 1:
-              sys.exit(f"Expected >= 1 rule in oscap-report summary, got: {cfg_done}")
-          print("All three oscrat-jobrunner scan pipelines (syft, grype, oscap-report) succeeded.")
-          PY
+          export CRAKIT_DIR="$(pwd)"
+          export CRA_CA_CERT="$(pwd)/secrets/tls/ca.crt"
+          export CRA_PROFILES="oscrat-worker"
+          export OSCRAT_EMAIL="${OSCRAT_AUTH_EMAIL}"
+          cd tests/e2e
+          npm ci
+          npx playwright test --project=profile-oscrat-worker
 
       - name: Collect diagnostics on failure
         if: failure() && steps.checkout.outcome == 'success'
         run: |
           docker compose --profile local-ca --profile oscrat-worker ps -a || true
           docker compose --profile local-ca --profile oscrat-worker logs --no-color --tail=80 || true
+
+      - name: Upload Playwright failure artifacts
+        if: failure() && steps.checkout.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-profile-oscrat-worker-artifacts
+          path: |
+            crakit/tests/e2e/test-results/
+            crakit/tests/e2e/playwright-report/
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Tear down compose stack
         if: always() && steps.checkout.outcome == 'success'
@@ -1219,133 +687,43 @@ jobs:
         id: checkout
         uses: actions/checkout@v4
 
-      - name: Start observability profile (VictoriaMetrics, VictoriaLogs, Prometheus)
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: tests/e2e/package-lock.json
+
+      - name: Start observability backends (VictoriaMetrics, VictoriaLogs, Prometheus)
         run: |
           set -euo pipefail
           docker compose --profile observability up -d victoriametrics victorialogs prometheus
 
-      - name: Verify VictoriaMetrics and VictoriaLogs health, ingestion, and queries
+      - name: Run Playwright observability backends spec
         run: |
           set -euo pipefail
-          docker run --rm -i \
-            --network crakit_obs_internal \
-            "$NODE_TOOL_IMAGE" \
-            node --input-type=module - <<'NODE'
-          async function waitHealth(url, label) {
-            for (let i = 1; i <= 40; i++) {
-              try {
-                const resp = await fetch(url);
-                if (resp.status === 200) {
-                  console.log(`OK: ${label} (${url})`);
-                  return;
-                }
-              } catch {}
-              await new Promise((r) => setTimeout(r, 2000));
-            }
-            throw new Error(`Timed out waiting for ${label} at ${url}`);
-          }
-
-          await waitHealth("http://victoriametrics:8428/health", "VictoriaMetrics");
-          await waitHealth("http://victorialogs:9428/health", "VictoriaLogs");
-
-          // 1. VictoriaMetrics direct ingestion and PromQL query (backdate 60s to clear default 30s latencyOffset)
-          const probeTs = Date.now() - 60000;
-          const metricLine = `crakit_e2e_probe{job="observability-e2e"} 42 ${probeTs}\n`;
-          const vmIn = await fetch("http://victoriametrics:8428/api/v1/import/prometheus", {
-            method: "POST",
-            headers: { "Content-Type": "text/plain" },
-            body: metricLine,
-          });
-          if (vmIn.status !== 204 && vmIn.status !== 200) {
-            throw new Error(`VictoriaMetrics import expected 204/200, got ${vmIn.status}`);
-          }
-          await fetch("http://victoriametrics:8428/internal/force_flush");
-
-          let vmFound = false;
-          for (let i = 1; i <= 20; i++) {
-            const q = await fetch("http://victoriametrics:8428/api/v1/query?query=crakit_e2e_probe");
-            if (q.status === 200) {
-              const data = await q.json();
-              const res = data?.data?.result || [];
-              if (res.some((r) => r.value?.[1] === "42")) {
-                vmFound = true;
-                console.log("OK: VictoriaMetrics query returned ingested sample (value=42).");
-                break;
-              }
-            }
-            await new Promise((r) => setTimeout(r, 1500));
-          }
-          if (!vmFound) {
-            throw new Error("VictoriaMetrics did not return ingested crakit_e2e_probe series");
-          }
-
-          // 2. Verify Prometheus remote_write delivers live scrape series into VictoriaMetrics
-          let rwFound = false;
-          for (let i = 1; i <= 45; i++) {
-            if (i % 3 === 1) {
-              await fetch("http://victoriametrics:8428/internal/force_flush").catch(() => {});
-            }
-            const q = await fetch('http://victoriametrics:8428/api/v1/query?query=up%7Bjob%3D%22victoriametrics%22%7D');
-            if (q.status === 200) {
-              const data = await q.json();
-              const res = data?.data?.result || [];
-              if (res.some((r) => r.value?.[1] === "1")) {
-                rwFound = true;
-                console.log("OK: Prometheus remote_write into VictoriaMetrics verified.");
-                break;
-              }
-            }
-            await new Promise((r) => setTimeout(r, 2000));
-          }
-          if (!rwFound) {
-            throw new Error("Prometheus remote_write did not land up{job=\"victoriametrics\"} in VictoriaMetrics");
-          }
-
-          // 3. VictoriaLogs JSONL ingestion and LogsQL query
-          const logPayload = JSON.stringify({
-            _msg: "crakit e2e observability log probe",
-            service: "crakit-e2e",
-            level: "info",
-          }) + "\n";
-          const vlIn = await fetch(
-            "http://victorialogs:9428/insert/jsonline?_stream_fields=service&_msg_field=_msg",
-            {
-              method: "POST",
-              headers: { "Content-Type": "application/stream+json" },
-              body: logPayload,
-            }
-          );
-          if (vlIn.status !== 200 && vlIn.status !== 204) {
-            throw new Error(`VictoriaLogs insert expected 200/204, got ${vlIn.status}: ${await vlIn.text()}`);
-          }
-
-          let vlFound = false;
-          for (let i = 1; i <= 20; i++) {
-            const q = await fetch("http://victorialogs:9428/select/logsql/query", {
-              method: "POST",
-              headers: { "Content-Type": "application/x-www-form-urlencoded" },
-              body: "query=service%3Acrakit-e2e",
-            });
-            if (q.status === 200) {
-              const text = await q.text();
-              if (text.includes("crakit e2e observability log probe")) {
-                vlFound = true;
-                console.log("OK: VictoriaLogs LogsQL query returned ingested log line.");
-                break;
-              }
-            }
-            await new Promise((r) => setTimeout(r, 1500));
-          }
-          if (!vlFound) {
-            throw new Error("VictoriaLogs query did not return ingested log entry");
-          }
-          NODE
+          export CRAKIT_DIR="$(pwd)"
+          export CRA_PROFILES="observability"
+          cd tests/e2e
+          npm ci
+          npx playwright test --project=core tests/06-observability.spec.mjs --grep "VictoriaMetrics and VictoriaLogs"
 
       - name: Collect diagnostics on failure
         if: failure() && steps.checkout.outcome == 'success'
         run: |
           docker compose --profile observability ps -a || true
           docker compose --profile observability logs --no-color --tail=80 || true
+
+      - name: Upload Playwright failure artifacts
+        if: failure() && steps.checkout.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-profile-observability-artifacts
+          path: |
+            tests/e2e/test-results/
+            tests/e2e/playwright-report/
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Tear down compose stack
         if: always() && steps.checkout.outcome == 'success'
@@ -1370,16 +748,20 @@ jobs:
           go-version: "1.24"
           cache: false
 
-      - name: Build and install static crakit binary
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: tests/e2e/package-lock.json
+
+      - name: Build crakit, configure TLS, and start vpn profile
         run: |
           set -euo pipefail
           CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o "$RUNNER_TEMP/crakit" ./cmd/crakit
           sudo install -m 0755 "$RUNNER_TEMP/crakit" /usr/local/bin/crakit
           rm -f "$RUNNER_TEMP/crakit"
 
-      - name: Configure /etc/hosts and bind Traefik to 127.0.0.1
-        run: |
-          set -euo pipefail
           echo "127.0.0.1 vpn.${CRA_DOMAIN}" | sudo tee -a /etc/hosts >/dev/null
           cat > docker-compose.override.yml <<'YAML'
           services:
@@ -1389,14 +771,8 @@ jobs:
                 - "127.0.0.1:443:443"
           YAML
 
-      - name: Initialize secrets, local TLS cert, and start vpn profile
-        run: |
-          set -euo pipefail
           crakit init
-          if [ -s secrets/step-ca-init-password ]; then
-            val=$(tr -d '\r\n' < secrets/step-ca-init-password)
-            [ -n "$val" ] && printf '::add-mask::%s\n' "$val"
-          fi
+          [ -s secrets/step-ca-init-password ] && printf '::add-mask::%s\n' "$(tr -d '\r\n' < secrets/step-ca-init-password)"
 
           docker compose --profile local-ca up -d step-ca
           crakit bootstrap-tls
@@ -1405,50 +781,32 @@ jobs:
 
           docker compose --profile local-ca --profile vpn up -d traefik headscale
 
-      - name: Verify Headscale health, CLI, and API through Traefik
+      - name: Run Playwright VPN profile spec
         run: |
           set -euo pipefail
-          for i in $(seq 1 45); do
-            if curl -sfS --cacert ./secrets/tls/ca.crt "https://vpn.${CRA_DOMAIN}/health" >/dev/null 2>&1; then
-              echo "OK: Headscale /health via Traefik"
-              break
-            fi
-            if [ "$i" -eq 45 ]; then
-              echo "ERROR: Headscale did not become healthy in time." >&2
-              exit 1
-            fi
-            sleep 2
-          done
-
-          docker compose --profile vpn exec -T headscale headscale version
-          docker compose --profile vpn exec -T headscale headscale users list
-
-          # Mint short-lived API key, keep it off curl argv via 0600 config file
-          umask 077
-          api_key=$(docker compose --profile vpn exec -T headscale headscale apikeys create --expiration 1h | tail -n1 | tr -d '\r\n')
-          test -n "$api_key"
-          printf '::add-mask::%s\n' "$api_key"
-
-          curl_cfg="$RUNNER_TEMP/headscale-curl.cfg"
-          printf 'header = "Authorization: Bearer %s"\n' "$api_key" > "$curl_cfg"
-          trap 'rm -f "$curl_cfg"' EXIT
-
-          curl -sfS --cacert ./secrets/tls/ca.crt -K "$curl_cfg" "https://vpn.${CRA_DOMAIN}/api/v1/user" | grep -q '"users"'
-          echo "OK: Headscale authenticated /api/v1/user verified."
-
-          # Confirm loopback-only metrics endpoint is not exposed on edge route
-          metrics_code=$(curl -sS --cacert ./secrets/tls/ca.crt -o /dev/null -w '%{http_code}' "https://vpn.${CRA_DOMAIN}/metrics" || echo "000")
-          if [ "$metrics_code" = "200" ]; then
-            echo "ERROR: Headscale /metrics must not be exposed via Traefik." >&2
-            exit 1
-          fi
-          echo "OK: Headscale /metrics not exposed on edge route (HTTP $metrics_code)."
+          export CRAKIT_DIR="$(pwd)"
+          export CRA_CA_CERT="$(pwd)/secrets/tls/ca.crt"
+          export CRA_PROFILES="vpn"
+          cd tests/e2e
+          npm ci
+          npx playwright test --project=profile-vpn
 
       - name: Collect diagnostics on failure
         if: failure() && steps.checkout.outcome == 'success'
         run: |
           docker compose --profile local-ca --profile vpn ps -a || true
           docker compose --profile local-ca --profile vpn logs --no-color --tail=80 || true
+
+      - name: Upload Playwright failure artifacts
+        if: failure() && steps.checkout.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-profile-vpn-artifacts
+          path: |
+            tests/e2e/test-results/
+            tests/e2e/playwright-report/
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Tear down compose stack
         if: always() && steps.checkout.outcome == 'success'
@@ -1473,146 +831,36 @@ jobs:
           go-version: "1.24"
           cache: false
 
-      - name: Build and install static crakit binary
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: tests/e2e/package-lock.json
+
+      - name: Build crakit and start stateful services for backup drill
         run: |
           set -euo pipefail
           CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o "$RUNNER_TEMP/crakit" ./cmd/crakit
           sudo install -m 0755 "$RUNNER_TEMP/crakit" /usr/local/bin/crakit
           rm -f "$RUNNER_TEMP/crakit"
 
-      - name: Initialize stack and start live stateful services
-        run: |
-          set -euo pipefail
           crakit init
           for f in secrets/dtrack-db.pass secrets/oscrat-db.pass secrets/triage-webhook.secret secrets/step-ca-init-password; do
-            if [ -s "$f" ]; then
-              val=$(tr -d '\r\n' < "$f")
-              [ -n "$val" ] && printf '::add-mask::%s\n' "$val"
-            fi
+            [ -s "$f" ] && printf '::add-mask::%s\n' "$(tr -d '\r\n' < "$f")"
           done
 
           docker compose --profile local-ca up -d step-ca dtrack-db oscrat-db seaweedfs
           crakit bootstrap-tls
 
-          for svc_db in "dtrack-db:dtrack" "oscrat-db:oscrat"; do
-            svc="${svc_db%%:*}"
-            db="${svc_db##*:}"
-            for i in $(seq 1 30); do
-              if docker compose exec -T "$svc" pg_isready -U "$db" -d "$db" >/dev/null 2>&1; then
-                echo "OK: $svc ready"
-                break
-              fi
-              if [ "$i" -eq 30 ]; then
-                echo "ERROR: $svc did not become ready." >&2
-                exit 1
-              fi
-              sleep 2
-            done
-          done
-
-          # Seed canary data in oscrat-db and data/box-sbom to verify end-to-end restore integrity
-          docker compose exec -T oscrat-db psql -U oscrat -d oscrat -v ON_ERROR_STOP=1 -c \
-            "CREATE TABLE backup_drill_canary (id int PRIMARY KEY, marker text NOT NULL); INSERT INTO backup_drill_canary VALUES (1, 'crakit-backup-e2e');"
-          cat > data/box-sbom/canary.cdx.json <<'JSON'
-          {"bomFormat":"CycloneDX","specVersion":"1.5","version":1}
-          JSON
-
-      - name: Run host/backup.sh and perform Restic restore drill
+      - name: Run Playwright backup profile spec
         run: |
           set -euo pipefail
-          restic_repo="$RUNNER_TEMP/restic-repo"
-          restore_dir="$RUNNER_TEMP/restic-restore"
-          mkdir -p "$restic_repo" "$restore_dir"
-          # restic runs as UID 0 with cap_drop: [ALL] and cap_add: [DAC_READ_SEARCH] (no DAC_OVERRIDE).
-          sudo chown 0:0 "$restic_repo" "$restore_dir"
-          sudo chmod 0700 "$restic_repo" "$restore_dir"
-
-          # host/backup.sh loads .env (overwriting empty RESTIC_REPOSITORY=); configure repo path in .env.
-          sed -i "s|^RESTIC_REPOSITORY=.*|RESTIC_REPOSITORY=${restic_repo}|" .env
-
-          RESTIC_PASSWORD=$(openssl rand -hex 24)
-          printf '::add-mask::%s\n' "$RESTIC_PASSWORD"
-          export RESTIC_PASSWORD
-
-          # 1. Verify safety guard refuses same-disk local repository without --allow-local-dev
-          if ./host/backup.sh; then
-            echo "ERROR: host/backup.sh should reject same-disk local repo without --allow-local-dev." >&2
-            exit 1
-          fi
-          echo "OK: host/backup.sh off-box guard rejected same-disk repo without --allow-local-dev."
-
-          # 2. Initialize temp Restic repository and run host/backup.sh --allow-local-dev
-          docker compose --profile backup run --rm \
-            -e RESTIC_PASSWORD \
-            -e RESTIC_REPOSITORY=/backup-repo \
-            -v "${restic_repo}:/backup-repo" \
-            restic init
-
-          ./host/backup.sh --allow-local-dev
-
-          # 3. Verify quiesced stateful services were restarted and temp pg_dumps were deleted
-          for svc in step-ca seaweedfs; do
-            state=$(docker compose --profile local-ca ps --status running -q "$svc")
-            if [ -z "$state" ]; then
-              echo "ERROR: Expected $svc to be restarted after backup." >&2
-              exit 1
-            fi
-          done
-          if ls data/pg_dumps/*.dump >/dev/null 2>&1; then
-            echo "ERROR: Unencrypted temp pg_dumps were not removed after backup." >&2
-            exit 1
-          fi
-          echo "OK: Quiesced services restarted and temporary pg_dumps removed."
-
-          # 4. Perform Restic restore drill into temp directory and verify contents
-          restic_image=$(grep -m1 '^RESTIC_IMAGE=' .env | cut -d= -f2-)
-          test -n "$restic_image"
-          docker run --rm \
-            --network none \
-            --read-only \
-            --tmpfs /tmp \
-            --cap-drop ALL \
-            --cap-add CHOWN \
-            --cap-add DAC_OVERRIDE \
-            --cap-add FOWNER \
-            -e RESTIC_PASSWORD \
-            -e RESTIC_REPOSITORY=/backup-repo \
-            -e RESTIC_CACHE_DIR=/tmp/restic-cache \
-            -v "${restic_repo}:/backup-repo:ro" \
-            -v "${restore_dir}:/restore" \
-            --entrypoint restic \
-            "$restic_image" --no-lock restore latest --target /restore
-
-          sudo chmod -R a+rX "$restore_dir"
-
-          compare_sha() {
-            local orig="$1"
-            local restored="$2"
-            test -s "$restored"
-            local s1 s2
-            s1=$(sha256sum "$orig" | awk '{print $1}')
-            s2=$(sha256sum "$restored" | awk '{print $1}')
-            if [ "$s1" != "$s2" ]; then
-              echo "ERROR: SHA-256 mismatch for $orig vs $restored ($s1 != $s2)" >&2
-              exit 1
-            fi
-            echo "OK: Restored SHA-256 verified for $orig"
-          }
-
-          compare_sha ".env" "${restore_dir}/src/host-env"
-          compare_sha "secrets/triage-webhook.secret" "${restore_dir}/src/host-secrets/triage-webhook.secret"
-          compare_sha "secrets/tls/ca.crt" "${restore_dir}/src/host-secrets/tls/ca.crt"
-          compare_sha "config/traefik/traefik.yml" "${restore_dir}/src/host-config/traefik/traefik.yml"
-          compare_sha "data/box-sbom/canary.cdx.json" "${restore_dir}/src/box-sbom/canary.cdx.json"
-
-          dtrack_dump=$(ls "${restore_dir}"/src/pg_dumps/dtrack-db-*.dump | head -n1)
-          oscrat_dump=$(ls "${restore_dir}"/src/pg_dumps/oscrat-db-*.dump | head -n1)
-          test -s "$dtrack_dump"
-          test -s "$oscrat_dump"
-
-          # Verify oscrat-db logical dump is readable by pg_restore and contains canary table
-          docker compose exec -T oscrat-db pg_restore --list < "$oscrat_dump" | grep -q 'backup_drill_canary'
-          echo "OK: Restored oscrat-db custom dump verified with pg_restore --list (backup_drill_canary present)."
+          export CRAKIT_DIR="$(pwd)"
+          export CRA_PROFILES="backup"
+          cd tests/e2e
+          npm ci
+          npx playwright test --project=profile-backup
 
       - name: Collect diagnostics on failure
         if: failure() && steps.checkout.outcome == 'success'
@@ -1620,8 +868,18 @@ jobs:
           docker compose --profile local-ca --profile backup ps -a || true
           docker compose --profile local-ca --profile backup logs --no-color --tail=80 || true
 
+      - name: Upload Playwright failure artifacts
+        if: failure() && steps.checkout.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-profile-backup-artifacts
+          path: |
+            tests/e2e/test-results/
+            tests/e2e/playwright-report/
+          if-no-files-found: ignore
+          retention-days: 7
+
       - name: Tear down compose stack
         if: always() && steps.checkout.outcome == 'success'
         run: |
           docker compose --profile local-ca --profile backup down -v --remove-orphans || true
-          sudo rm -rf "$RUNNER_TEMP/restic-repo" "$RUNNER_TEMP/restic-restore" || true

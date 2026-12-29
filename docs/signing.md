@@ -214,10 +214,10 @@ path "transit/keys" {
 path "transit/keys/*" {
   capabilities = ["read"]
 }
-path "transit/keys/*/rotate" {
+path "transit/keys/+/rotate" {
   capabilities = ["update"]
 }
-path "transit/keys/*/config" {
+path "transit/keys/+/config" {
   capabilities = ["update"]
 }
 HCL

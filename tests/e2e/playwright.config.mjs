@@ -119,6 +119,10 @@ export default defineConfig({
       testMatch: /profile-vpn\.spec\.mjs/,
     },
     {
+      name: 'profile-signing',
+      testMatch: /profile-signing\.spec\.mjs/,
+    },
+    {
       name: 'profile-backup',
       testMatch: /profile-backup\.spec\.mjs/,
     },

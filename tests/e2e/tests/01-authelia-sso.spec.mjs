@@ -85,7 +85,14 @@ test.describe('Authelia SSO portal and OIDC/ForwardAuth', () => {
       }, { timeout: 20_000 })
       .toBe(true);
 
+    const grafanaActive = hasProfile('observability') && (!HAS_CRAKIT_DIR || isServiceRunning('grafana', ['observability']));
+
     // Visit the Authelia portal directly and verify authenticated state + portal UI.
+    // When Grafana is not running, Authelia's default post-login redirect to https://<domain>/
+    // legitimately returns 502 from Traefik; reset the watcher before asserting the portal UI.
+    if (!grafanaActive) {
+      watcher.reset();
+    }
     await page.goto(serviceUrl('auth', '/'), { waitUntil: 'networkidle' });
     await expect(page.locator('#username-textfield')).toHaveCount(0);
 
@@ -109,7 +116,6 @@ test.describe('Authelia SSO portal and OIDC/ForwardAuth', () => {
     saveAuthStateFile(stateFile, state);
 
     // Confirm Authelia ForwardAuth authenticates Grafana /api/user when Grafana is running.
-    const grafanaActive = hasProfile('observability') && (!HAS_CRAKIT_DIR || isServiceRunning('grafana', ['observability']));
     if (grafanaActive) {
       const cookieHeader = state.cookies
         .filter((c) => c.name === 'authelia_session')

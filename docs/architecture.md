@@ -105,8 +105,8 @@ external runners (GitHub Actions, GitLab Runner, or Woodpecker agents over Heads
    `linux/amd64` only. Air-gapped sites pull and save images on their own staging PC so the publisher
    does not redistribute GPL or AGPL layers.
 10. Private signing keys never enter external CI runners. Use `--profile signing` for automated OpenBao
-    Transit signing, or keep production root keys offline or in a PKCS#11 HSM. See
-    [signing.md](signing.md) and [provisioning.md](provisioning.md).
+    Transit signing (with `crakit sign` key rotation and optional PKCS#11 HSM auto-unseal), or keep
+    production root keys offline. See [signing.md](signing.md) and [provisioning.md](provisioning.md).
 11. ENISA Article 14 filings stay human-in-the-loop (`auto_submit: false`). Legal responsibility
     remains with the manufacturer.
 

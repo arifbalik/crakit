@@ -157,8 +157,10 @@ Supply either `digest` (32-, 48-, or 64-byte hex or base64, defaults to `prehash
 
 ### `GET /v1/sign/keys/<key>`
 
-Returns public key metadata (`key`, `key_type`, `latest_version`, `key_hash_sha256`, `public_key_pem`)
-for verification or factory provisioning without granting OpenBao access.
+Returns public key metadata (`key`, `key_type`, `key_version`, `latest_version`,
+`min_decryption_version`, `key_hash_sha256`, `public_key_pem`) for verification or factory provisioning
+without granting OpenBao access. Pass `?version=<n>` to fetch a specific historical key version after
+rotation (returns `404` if that version does not exist).
 
 ## GitHub Actions integration
 
@@ -196,3 +198,170 @@ the digest in your build step, pass `digest:` to `actions/sign`, and embed
 Set `SIGN_TOKENS_FILE` on `triage-bridge` to a file containing `key=token` lines (one per line) to
 scope each CI repository to its own Transit key. When a key appears in `SIGN_TOKENS_FILE`, only its
 mapped token is accepted for `POST /v1/sign` and `GET /v1/sign/keys/<key>`.
+
+## Key rotation and lifecycle (`crakit sign`)
+
+`triage-bridge` intentionally holds a read-and-sign-only token (`crakit-signer`) and cannot rotate keys.
+For routine key management without using the OpenBao root token, create a separate `crakit-key-admin`
+policy and mint a short-lived or operator-held token (store it outside the repo with mode `0400`):
+
+```sh
+docker exec -i -e BAO_ADDR=http://127.0.0.1:8200 -e BAO_TOKEN=<ROOT_TOKEN> crakit-openbao-1 \
+  bao policy write crakit-key-admin - << 'HCL'
+path "transit/keys" {
+  capabilities = ["list"]
+}
+path "transit/keys/*" {
+  capabilities = ["read"]
+}
+path "transit/keys/*/rotate" {
+  capabilities = ["update"]
+}
+path "transit/keys/*/config" {
+  capabilities = ["update"]
+}
+HCL
+```
+
+`crakit sign` talks directly to OpenBao over the local Docker bridge by auto-discovering the running
+`openbao` container (or using `--addr` / `BAO_ADDR`), and never accepts tokens as CLI flag values. Pass
+the operator token via `BAO_TOKEN` or `--token-file <path>` (`-` reads from stdin).
+
+```sh
+# Check OpenBao seal status (no token required):
+crakit sign status
+
+# List all Transit keys, versions, auto-rotate policy, and public key hashes:
+crakit sign keys --token-file /path/to/key-admin.token
+
+# Inspect all versions of one key (falls back to secrets/openbao-signer.token for read-only lookup):
+crakit sign show my-gateway
+crakit sign show my-gateway --version 1 --out my-gateway-v1.pub.pem
+
+# Rotate a key, export the new public key PEM, and optionally schedule automatic rotation:
+crakit sign rotate my-gateway \
+  --token-file /path/to/key-admin.token \
+  --public-key-out my-gateway-v2.pub.pem \
+  --auto-rotate-period 90d
+
+# Later, after devices and verifiers have migrated to v2, retire v1 from Transit verification:
+crakit sign config my-gateway \
+  --token-file /path/to/key-admin.token \
+  --min-decryption-version 2
+```
+
+Add `--json` to any `crakit sign` subcommand for machine-readable output.
+
+Recommended staged rotation procedure for embedded fleets:
+
+1. Rotate the key (`crakit sign rotate <key> --public-key-out <key>-vN.pub.pem`) while leaving
+   `min_decryption_version` unchanged so older releases remain verifiable via
+   `GET /v1/sign/keys/<key>?version=<old>`.
+2. Roll out the new public key to devices, bootloaders, and CI verifiers. All new `POST /v1/sign` calls
+   sign immediately with the new `latest_version` and return its `key_version` and `key_hash_sha256`.
+3. Once older versions no longer need verification (or immediately during key compromise response), raise
+   `min_decryption_version` with `crakit sign config <key> --min-decryption-version <N>`.
+
+## Optional PKCS#11 and HSM auto-unseal
+
+By default, `crakit` runs OpenBao with Shamir manual unseal so a stolen or powered-off appliance cannot
+sign artifacts until an operator supplies the unseal key after boot. If your deployment requires unattended
+reboots backed by hardware key protection, OpenBao supports optional auto-unseal.
+
+### OpenBao 2.7 PKCS#11 architecture notes
+
+OpenBao is MPL-2.0 open source and does not require an Enterprise license for PKCS#11 auto-unseal.
+However, starting in OpenBao 2.6 and finalized in 2.7 (`openbao/openbao:2.7.4`), PKCS#11 auto-unseal is no
+longer compiled into the core `bao` binary and upstream retired the dedicated `openbao-hsm` images.
+Instead, PKCS#11 runs as an external CGO KMS plugin (`openbao-plugin-kms-pkcs11`).
+
+Three practical constraints apply to `crakit`'s container setup:
+
+1. No runtime plugin downloads on `signing_internal`: because `signing_internal` is `internal: true` with
+   no internet egress, pre-stage the `openbao-plugin-kms-pkcs11` binary on the host, mount it read-only
+   into `plugin_directory`, and pin its `sha256sum` in `config/openbao/config.hcl`.
+2. Libc and device compatibility: `openbao/openbao:2.7.4` is Alpine (`musl`), while many vendor PKCS#11
+   shared libraries (`.so`) are built against `glibc` and require USB or PCIe pass-through (such as
+   `/dev/bus/usb`) or a host-side PKCS#11 proxy (such as `p11-kit` or a network HSM client). Use a
+   glibc-compatible container image or build the plugin against matching system libraries for your HSM
+   vendor module.
+3. Pre-created wrapping key: OpenBao does not generate the wrapping key inside the HSM automatically.
+   Create a non-extractable AES-256 (or RSA) key on the HSM token before initializing or migrating OpenBao:
+
+   ```sh
+   pkcs11-tool --module /usr/lib/x86_64-linux-gnu/softhsm/libsofthsm2.so \
+     --token-label "crakit-seal" \
+     --pin "<HSM_USER_PIN>" \
+     --keygen \
+     --key-type aes:32 \
+     --label "openbao-unseal-key" \
+     --sensitive \
+     --undestroyable
+   ```
+
+### Example OpenBao 2.7 PKCS#11 configuration
+
+Mount the pre-staged plugin binary and vendor PKCS#11 module read-only into the `openbao` container via a
+local Compose override, inject the token PIN via a secret-backed `BAO_HSM_PIN` environment variable rather
+than committing `pin` into git, and add the `plugin` and `seal` stanzas to `config/openbao/config.hcl`:
+
+```hcl
+plugin_directory = "/openbao/plugins"
+
+plugin "kms" "pkcs11" {
+  command     = "openbao-plugin-kms-pkcs11"
+  binary_name = "openbao-plugin-kms-pkcs11"
+  sha256sum   = "<SHA256_OF_PLUGIN_BINARY>"
+  version     = "v0.3.0"
+}
+
+seal "pkcs11" {
+  lib         = "/usr/lib/pkcs11/vendor-pkcs11.so"
+  token_label = "crakit-seal"
+  key_label   = "openbao-unseal-key"
+  # Supply the user PIN via BAO_HSM_PIN from a host secret instead of hardcoding pin here.
+}
+```
+
+### Built-in auto-unseal alternatives (no CGO plugin)
+
+OpenBao 2.7 keeps two auto-unseal mechanisms built into the core binary:
+
+- Transit seal (`seal "transit"`): delegates auto-unseal to a separate upstream OpenBao instance's Transit
+  engine (which may itself be backed by an HSM). Requires permitting egress from `openbao` to that upstream
+  OpenBao endpoint.
+- Static seal (`seal "static"`): uses a 32-byte AES-256 key loaded via `file://` or `env://`. Only use
+  this when the host platform already provides hardware-backed secret release (for example LUKS plus TPM2);
+  storing a static key on an unencrypted or auto-unlocked root disk removes offline-theft protection.
+
+### Migrating between Shamir and auto-unseal
+
+Always capture a verified Raft backup (`./host/backup.sh` or `bao operator raft snapshot save`) before
+changing the seal configuration.
+
+Shamir to auto-unseal:
+
+1. Add the `seal "pkcs11"` (plus `plugin "kms" "pkcs11"`), `seal "transit"`, or `seal "static"` stanza to
+   `config/openbao/config.hcl` and restart `openbao`.
+2. Verify OpenBao reports a pending seal migration (`crakit sign status`), then supply your existing
+   Shamir unseal key share(s) with `-migrate`:
+
+   ```sh
+   docker exec -e BAO_ADDR=http://127.0.0.1:8200 crakit-openbao-1 \
+     bao operator unseal -migrate
+   ```
+
+3. Once the threshold is met, OpenBao re-wraps the root key with the new seal. Your former Shamir unseal
+   keys become recovery keys: store them offline for root-token generation or future seal migration. They
+   do not unseal the server while auto-unseal is active.
+
+Auto-unseal back to Shamir:
+
+1. Keep the HSM or auto-unseal backend reachable during migration.
+2. Add `disabled = "true"` inside the existing `seal` stanza in `config/openbao/config.hcl` and restart
+   `openbao`.
+3. Run `bao operator unseal -migrate` and supply the recovery keys. Once complete, remove the disabled
+   `seal` stanza and restart `openbao`.
+
+For operators who prefer manual Shamir unseal without SSH, browser-based Shamir unseal submission is
+tracked separately as part of the planned admin web UI.

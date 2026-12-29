@@ -98,13 +98,14 @@ crakit doctor        # Check host health, disk, swap, and service configs
 crakit check         # Validate host scripts, configs, Compose files, and tests
 crakit render        # Re-render service configs after editing .env
 crakit vex in out    # Convert OpenVEX advisories to CycloneDX VEX
+crakit sign keys     # Inspect and rotate signing keys
 ./host/backup.sh     # Run an encrypted off-box backup
 ```
 
 ## Learn more
 
 - [docs/architecture.md](docs/architecture.md): Services, subdomains, sizing, and security boundaries.
-- [docs/signing.md](docs/signing.md): Signing API, OpenBao key setup, and GitHub Actions options.
+- [docs/signing.md](docs/signing.md): Signing API, key rotation, HSM auto-unseal, and GitHub Actions options.
 - [docs/triage.md](docs/triage.md): Release upload API, vulnerability webhooks, and OSCRAT sync.
 - [docs/dns-and-tls.md](docs/dns-and-tls.md): Wildcard DNS, TLS certificates, Cloudflare Tunnels, and lab setups.
 - [docs/airgap.md](docs/airgap.md): Offline image bundling, CVE feed mirroring, and air-gapped operation.

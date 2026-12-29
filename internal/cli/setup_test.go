@@ -628,3 +628,33 @@ func TestAutheliaTemplateRendersOscratOIDCClient(t *testing.T) {
 		}
 	}
 }
+
+func TestWriteAutheliaUsersFileReplacesReadOnlyPlaceholder(t *testing.T) {
+	dir := t.TempDir()
+	usersPath := filepath.Join(dir, "authelia-users.yml")
+	if err := os.WriteFile(usersPath, []byte("password: REPLACE_ME_WITH_REAL_HASH\n"), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	const fakeHash = "$argon2id$v=19$m=65536,t=3,p=4$dGVzdHNhbHQ$dGVzdGhhc2g"
+	if err := writeAutheliaUsersFile(usersPath, "lab.example", fakeHash); err != nil {
+		t.Fatalf("writeAutheliaUsersFile failed on 0444 file: %v", err)
+	}
+	raw, err := os.ReadFile(usersPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(raw)
+	if strings.Contains(text, "REPLACE_ME_WITH_REAL_HASH") {
+		t.Fatalf("placeholder was not replaced: %s", text)
+	}
+	if !strings.Contains(text, fakeHash) || !strings.Contains(text, `email: "admin@lab.example"`) {
+		t.Fatalf("unexpected authelia-users.yml content: %s", text)
+	}
+	info, err := os.Stat(usersPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o444 {
+		t.Fatalf("expected mode 0444, got %o", info.Mode().Perm())
+	}
+}

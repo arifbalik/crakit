@@ -305,8 +305,13 @@ type StoredEvent struct {
 	Product           string            `json:"product"`
 	Version           string            `json:"version"`
 	CVSS              *float64          `json:"cvss,omitempty"`
+	EPSS              *float64          `json:"epss,omitempty"`
+	EPSSPercentile    *float64          `json:"epss_percentile,omitempty"`
 	KEV               bool              `json:"kev"`
 	ActivelyExploited bool              `json:"actively_exploited"`
+	Recommendation    string            `json:"recommendation,omitempty"`
+	PatchedVersion    string            `json:"patched_version,omitempty"`
+	AffectedVendor    string            `json:"affected_vendor,omitempty"`
 	ExistingVEXStatus string            `json:"existing_vex_status,omitempty"`
 	VEXJustification  string            `json:"vex_justification,omitempty"`
 	VEXDetails        string            `json:"vex_details,omitempty"`
@@ -335,6 +340,14 @@ func cloneEvent(ev *StoredEvent) *StoredEvent {
 	if ev.CVSS != nil {
 		v := *ev.CVSS
 		cp.CVSS = &v
+	}
+	if ev.EPSS != nil {
+		v := *ev.EPSS
+		cp.EPSS = &v
+	}
+	if ev.EPSSPercentile != nil {
+		v := *ev.EPSSPercentile
+		cp.EPSSPercentile = &v
 	}
 	if ev.References != nil {
 		cp.References = slices.Clone(ev.References)
@@ -742,11 +755,18 @@ func normalizeDTrackEvent(notif map[string]any, rawBody []byte, sigHeader string
 	}
 
 	type parsedVuln struct {
-		id      string
-		kev     bool
-		active  bool
-		cvss    float64
-		hasCVSS bool
+		id             string
+		kev            bool
+		active         bool
+		cvss           float64
+		hasCVSS        bool
+		epss           float64
+		hasEPSS        bool
+		epssPct        float64
+		hasEPSSPct     bool
+		recommendation string
+		patchedVersion string
+		references     []string
 	}
 	vulns := make([]parsedVuln, 0, len(rawVulns))
 	seenVulns := make(map[string]bool, len(rawVulns))
@@ -766,13 +786,33 @@ func normalizeDTrackEvent(notif map[string]any, rawBody []byte, sigHeader string
 		} else if v, ok := vuln["cvssV3BaseScore"].(float64); ok && v >= 0 && v <= 10 {
 			cvssVal, hasCVSS = v, true
 		}
+		var epssVal, epssPct float64
+		var hasEPSS, hasEPSSPct bool
+		if v, ok := vuln["epssScore"].(float64); ok && v > 0 && v <= 1 {
+			epssVal, hasEPSS = v, true
+		}
+		if v, ok := vuln["epssPercentile"].(float64); ok && v > 0 && v <= 1 {
+			epssPct, hasEPSSPct = v, true
+		}
 		vulns = append(vulns, parsedVuln{
-			id:      vulnID,
-			kev:     asBool(vuln["kev"]) || asBool(vuln["isKev"]),
-			active:  asBool(vuln["activelyExploited"]) || asBool(vuln["actively_exploited"]),
-			cvss:    cvssVal,
-			hasCVSS: hasCVSS,
+			id:             vulnID,
+			kev:            asBool(vuln["kev"]) || asBool(vuln["isKev"]),
+			active:         asBool(vuln["activelyExploited"]) || asBool(vuln["actively_exploited"]),
+			cvss:           cvssVal,
+			hasCVSS:        hasCVSS,
+			epss:           epssVal,
+			hasEPSS:        hasEPSS,
+			epssPct:        epssPct,
+			hasEPSSPct:     hasEPSSPct,
+			recommendation: strings.TrimSpace(asString(vuln["recommendation"])),
+			patchedVersion: strings.TrimSpace(asString(vuln["patchedVersions"])),
+			references:     extractReferenceURLs(vuln["references"], vulnID),
 		})
+	}
+
+	compVendor := strings.TrimSpace(asString(comp["publisher"]))
+	if compVendor == "" {
+		compVendor = strings.TrimSpace(asString(comp["group"]))
 	}
 
 	purl, _ := comp["purl"].(string)
@@ -867,12 +907,24 @@ func normalizeDTrackEvent(notif map[string]any, rawBody []byte, sigHeader string
 				Version:           t.ver,
 				KEV:               v.kev,
 				ActivelyExploited: v.active,
+				Recommendation:    v.recommendation,
+				PatchedVersion:    v.patchedVersion,
+				AffectedVendor:    compVendor,
+				References:        v.references,
 				Source:            "dependency-track",
 				DetectedAt:        detected.Format(time.RFC3339),
 			}
 			if v.hasCVSS {
 				cv := v.cvss
 				ev.CVSS = &cv
+			}
+			if v.hasEPSS {
+				ep := v.epss
+				ev.EPSS = &ep
+			}
+			if v.hasEPSSPct {
+				ep := v.epssPct
+				ev.EPSSPercentile = &ep
 			}
 			events = append(events, ev)
 		}
@@ -937,6 +989,14 @@ func normalizeDTrackAuditEvent(notif map[string]any, rawBody []byte) ([]*StoredE
 	sum := sha256.Sum256(rawBody)
 	digest := hex.EncodeToString(sum[:])
 
+	var compVendor string
+	if comp != nil {
+		compVendor = strings.TrimSpace(asString(comp["publisher"]))
+		if compVendor == "" {
+			compVendor = strings.TrimSpace(asString(comp["group"]))
+		}
+	}
+
 	ev := &StoredEvent{
 		EventID:           "dt-audit-" + digest[:24],
 		Nonce:             digest,
@@ -946,6 +1006,10 @@ func normalizeDTrackAuditEvent(notif map[string]any, rawBody []byte) ([]*StoredE
 		Version:           ver,
 		KEV:               asBool(vuln["kev"]) || asBool(vuln["isKev"]),
 		ActivelyExploited: asBool(vuln["activelyExploited"]) || asBool(vuln["actively_exploited"]),
+		Recommendation:    strings.TrimSpace(asString(vuln["recommendation"])),
+		PatchedVersion:    strings.TrimSpace(asString(vuln["patchedVersions"])),
+		AffectedVendor:    compVendor,
+		References:        extractReferenceURLs(vuln["references"], vulnID),
 		ExistingVEXStatus: asString(analysis["state"]),
 		VEXJustification:  asString(analysis["justification"]),
 		VEXDetails:        asString(analysis["details"]),
@@ -957,6 +1021,12 @@ func normalizeDTrackAuditEvent(notif map[string]any, rawBody []byte) ([]*StoredE
 		ev.CVSS = &v
 	} else if v, ok := vuln["cvssV3BaseScore"].(float64); ok && v >= 0 && v <= 10 {
 		ev.CVSS = &v
+	}
+	if v, ok := vuln["epssScore"].(float64); ok && v > 0 && v <= 1 {
+		ev.EPSS = &v
+	}
+	if v, ok := vuln["epssPercentile"].(float64); ok && v > 0 && v <= 1 {
+		ev.EPSSPercentile = &v
 	}
 	return []*StoredEvent{ev}, detected, nil
 }
@@ -1765,18 +1835,41 @@ func newHandlerWithClient(cfg Config, store *Store, oscrat *OscratClient) http.H
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid hawkbit_type"})
 			return
 		}
+		prodType := fields["product_type"]
+		if prodType != "" && !IsValidOscratProductType(prodType) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid product_type"})
+			return
+		}
+		prodCat := fields["product_category"]
+		if prodCat != "" && !IsValidOscratProductCategory(prodCat) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid product_category"})
+			return
+		}
+		supportEndDate := fields["support_end_date"]
+		if supportEndDate != "" {
+			if t, err := time.Parse("2006-01-02", supportEndDate); err == nil {
+				supportEndDate = t.UTC().Format(time.RFC3339)
+			} else if t, err := time.Parse(time.RFC3339, supportEndDate); err == nil {
+				supportEndDate = t.UTC().Format(time.RFC3339)
+			} else {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid support_end_date"})
+				return
+			}
+		}
 		if len(files) == 0 {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "at least one file is required"})
 			return
 		}
 		results := map[string]any{}
-		var sbomFiles, fwFiles, oscratSBOMFiles []uploadedFile
+		var sbomFiles, fwFiles, cfgScanFiles, oscratSBOMFiles []uploadedFile
 		for _, f := range files {
 			switch f.field {
 			case "sbom":
 				sbomFiles = append(sbomFiles, f)
 			case "firmware":
 				fwFiles = append(fwFiles, f)
+			case "config_scan":
+				cfgScanFiles = append(cfgScanFiles, f)
 			}
 		}
 		if len(sbomFiles) > 0 {
@@ -1820,25 +1913,43 @@ func newHandlerWithClient(cfg Config, store *Store, oscrat *OscratClient) http.H
 		s3Res := ingestSeaweedFS(cfg, product, version, files)
 		results["seaweedfs"] = s3Res
 		if oscrat.appConfigured() {
+			firstNonEmpty := func(keys ...string) string {
+				for _, k := range keys {
+					if v := fields[k]; v != "" {
+						return v
+					}
+				}
+				return ""
+			}
 			relEv := ReleaseEvidence{
 				Product: product,
 				ProductMeta: ProductMeta{
 					DisplayName: fields["product_name"],
-					Acronym:     fields["product_acronym"],
-					Type:        fields["product_type"],
-					Category:    fields["product_category"],
+					Acronym:     firstNonEmpty("product_acronym", "acronym"),
+					Description: firstNonEmpty("product_description", "description"),
+					Type:        prodType,
+					Category:    prodCat,
 				},
 				Version:          version,
 				Vendor:           vendor,
 				HawkbitType:      hawkbitType,
 				ReleaseDate:      fields["release_date"],
-				RepositoryURL:    fields["repository_url"],
-				CommitSHA:        fields["commit_sha"],
+				SupportEndDate:   supportEndDate,
+				RepositoryURL:    firstNonEmpty("repository_url", "repo_url"),
+				GitRef:           fields["git_ref"],
+				GitRefType:       fields["git_ref_type"],
+				GitBranch:        fields["git_branch"],
+				GitTag:           fields["git_tag"],
+				CommitSHA:        firstNonEmpty("commit_sha", "git_sha"),
+				CIWorkflow:       fields["ci_workflow"],
+				CIRunID:          fields["ci_run_id"],
+				CIRunURL:         fields["ci_run_url"],
 				SigningKey:       fields["signing_key"],
 				SigningKeyHash:   fields["signing_key_hash"],
 				SigningAlgorithm: fields["signing_algorithm"],
 				Files:            files,
 				SBOMFiles:        oscratSBOMFiles,
+				ConfigScanFiles:  cfgScanFiles,
 				DTrackStatus:     asString(results["dtrack"]),
 				HawkbitStatus:    asString(results["hawkbit"]),
 				SeaweedResults:   s3Res,
@@ -1859,7 +1970,17 @@ func newHandlerWithClient(cfg Config, store *Store, oscrat *OscratClient) http.H
 					relEv.PublicKeyPEM = ki.PublicKeyPEM
 				}
 			}
-			results["oscrat"] = oscrat.SyncRelease(relEv)
+			syncRes := oscrat.SyncReleaseDetailed(relEv)
+			results["oscrat"] = syncRes.Status
+			if syncRes.SbomReportStatus != "" {
+				results["oscrat_sbom_report"] = syncRes.SbomReportStatus
+			}
+			if syncRes.RepositoryStatus != "" {
+				results["oscrat_repository"] = syncRes.RepositoryStatus
+			}
+			if syncRes.ConfigScanStatus != "" {
+				results["oscrat_config_scan"] = syncRes.ConfigScanStatus
+			}
 		}
 		hashes := make(map[string]string, len(files))
 		for _, f := range files {

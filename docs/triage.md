@@ -76,17 +76,25 @@ HTTP `413` when exceeded) and `Authorization: Bearer <token>` auth (global or pe
 Accepts `multipart/form-data`:
 
 - Form fields: `product`, `version`, optional `vendor`, optional `hawkbit_type` (`os` default, or
-  `app` for Zephyr or application `bApp` updates).
-- Files: single or multiple `sbom`, `firmware`, `signature`, and `artifact` parts. Relative folder
-  paths (such as `boot/u-boot.bin`) are preserved; `..` path traversal is rejected.
+  `app` for Zephyr or application `bApp` updates), optional repository and CI context
+  (`repository_url` / `repo_url`, `git_ref`, `git_ref_type`, `git_branch`, `git_tag`, `commit_sha` /
+  `git_sha`, `ci_workflow`, `ci_run_id`, `ci_run_url`), and optional OSCRAT product/version metadata
+  (`product_name`, `product_acronym` / `acronym`, `product_type`, `product_category`,
+  `product_description` / `description`, `release_date`, `support_end_date`). Invalid
+  `product_type`, `product_category`, or `support_end_date` values fail with HTTP `400`.
+- Files: single or multiple `sbom`, `firmware`, `signature`, `config_scan` (OpenSCAP ARF/XCCDF/OVAL
+  XML), and `artifact` parts. Relative folder paths (such as `boot/u-boot.bin`) are preserved; `..`
+  path traversal is rejected.
 - SBOM handling: accepts CycloneDX JSON/XML or raw SPDX 2.2/2.3 tag-value/JSON files. Raw SPDX files
   are merged and converted to CycloneDX 1.5 for Dependency-Track while the original SPDX files are
-  archived unmodified in SeaweedFS.
+  archived unmodified in SeaweedFS. CycloneDX JSON SBOMs (including SPDX conversions) are also
+  converted to CycloneDX 1.5 XML for OSCRAT `SbomReport` import (`FILE_IMPORT_SBOM`).
 - Fan-out: streams uploads to `/tmp` rather than buffering in RAM, computes SHA-256 digests for all
   archived files, uploads SBOMs to Dependency-Track (grouped under the parent product), archives files
   in SeaweedFS, creates a hawkBit Distribution Set when `firmware` is present, and populates OSCRAT
-  with product/version records, SBOM and manifest attachments, signing key metadata, and Annex VII
-  release evidence docs.
+  with enriched product and version records, `SbomReport` imports, `OscratRepository` metadata,
+  optional `ConfigurationScanReport` imports, SBOM and manifest attachments, signing key metadata,
+  and Annex VII release evidence docs.
 
 ### `POST /v1/sync` and `POST /v1/sync/backup`
 

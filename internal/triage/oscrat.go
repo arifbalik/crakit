@@ -28,7 +28,44 @@ var (
 	oscratDescStripRe    = regexp.MustCompile(`[^a-zA-Z0-9\s\-_.,()':;@#&+/\\!?\n\r]`)
 	oscratAcronymStripRe = regexp.MustCompile(`[^A-Za-z0-9\-_]`)
 	oscratSpaceRe        = regexp.MustCompile(`\s+`)
+	oscratRepoUserRe     = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?$`)
+	oscratRepoNameRe     = regexp.MustCompile(`^[a-zA-Z0-9._-]+$`)
+	oscratCommitSHARe    = regexp.MustCompile(`^[a-fA-F0-9]{40}$`)
+	httpURLRe            = regexp.MustCompile(`https?://[^\s<>"'\)\]]+`)
+
+	validOscratProductTypes = map[string]bool{
+		"CONNECTED_DEVICE":       true,
+		"IOT_DEVICE":             true,
+		"SMART_HOME_DEVICE":      true,
+		"WEARABLE_DEVICE":        true,
+		"INDUSTRIAL_DEVICE":      true,
+		"SECURITY_HARDWARE":      true,
+		"APPLICATION_SOFTWARE":   true,
+		"SYSTEM_SOFTWARE":        true,
+		"SECURITY_SOFTWARE":      true,
+		"EMBEDDED_SOFTWARE":      true,
+		"FIRMWARE":               true,
+		"HARDWARE_WITH_SOFTWARE": true,
+		"REMOTE_DATA_PROCESSING": true,
+	}
+
+	validOscratProductCategories = map[string]bool{
+		"DEFAULT":            true,
+		"IMPORTANT_CLASS_I":  true,
+		"IMPORTANT_CLASS_II": true,
+		"CRITICAL":           true,
+	}
 )
+
+// IsValidOscratProductType reports whether t matches OSCRAT's OscratProductType enum.
+func IsValidOscratProductType(t string) bool {
+	return validOscratProductTypes[strings.TrimSpace(t)]
+}
+
+// IsValidOscratProductCategory reports whether c matches OSCRAT's OscratProductCategory enum.
+func IsValidOscratProductCategory(c string) bool {
+	return validOscratProductCategories[strings.TrimSpace(c)]
+}
 
 // ProductMeta holds optional product metadata supplied by CI ingest or CLI onboarding.
 type ProductMeta struct {
@@ -47,8 +84,16 @@ type ReleaseEvidence struct {
 	Vendor            string
 	HawkbitType       string
 	ReleaseDate       string
+	SupportEndDate    string
 	RepositoryURL     string
+	GitRef            string
+	GitRefType        string
+	GitBranch         string
+	GitTag            string
 	CommitSHA         string
+	CIWorkflow        string
+	CIRunID           string
+	CIRunURL          string
 	SigningKey        string
 	SigningKeyType    string
 	SigningKeyVersion int
@@ -57,10 +102,19 @@ type ReleaseEvidence struct {
 	PublicKeyPEM      string
 	Files             []uploadedFile
 	SBOMFiles         []uploadedFile
+	ConfigScanFiles   []uploadedFile
 	DTrackStatus      string
 	HawkbitStatus     string
 	SeaweedResults    map[string]string
 	S3Bucket          string
+}
+
+// ReleaseSyncResult summarizes the individual OSCRAT resources synced for a release.
+type ReleaseSyncResult struct {
+	Status           string
+	SbomReportStatus string
+	RepositoryStatus string
+	ConfigScanStatus string
 }
 
 // BackupSyncPayload represents sanitized backup verification metadata sent to OSCRAT.
@@ -143,7 +197,7 @@ func oscratSanitizeVersion(raw string) string {
 
 func oscratSanitizeDescription(raw string, maxLen int) string {
 	s := oscratDescStripRe.ReplaceAllString(raw, " ")
-	s = strings.TrimSpace(s)
+	s = strings.TrimSpace(oscratSpaceRe.ReplaceAllString(s, " "))
 	if maxLen > 0 && len(s) > maxLen {
 		s = strings.TrimSpace(s[:maxLen])
 	}
@@ -300,20 +354,26 @@ func (c *OscratClient) jsonReqLocked(base, method, path string, payload any) (in
 	return resp.StatusCode, out, nil
 }
 
-func (c *OscratClient) uploadAttachmentLocked(base, path, filename, contentType, description, incidentID, vulnID string, data []byte) (int, map[string]any, error) {
-	if len(data) == 0 || int64(len(data)) > maxOscratAttachmentBytes {
-		return 0, nil, errors.New("attachment empty or exceeds 10 MiB limit")
+func (c *OscratClient) uploadMultipartFileLocked(base, path, filename, contentType string, fields map[string]string, data []byte, maxBytes int64) (int, map[string]any, error) {
+	if maxBytes <= 0 {
+		maxBytes = maxOscratAttachmentBytes
+	}
+	if len(data) == 0 || int64(len(data)) > maxBytes {
+		return 0, nil, fmt.Errorf("file empty or exceeds %d byte limit", maxBytes)
 	}
 	var body bytes.Buffer
 	mw := multipart.NewWriter(&body)
-	if description != "" {
-		_ = mw.WriteField("description", oscratSanitizeDescription(description, 200))
-	}
-	if incidentID != "" {
-		_ = mw.WriteField("incidentId", incidentID)
-	}
-	if vulnID != "" {
-		_ = mw.WriteField("vulnerabilityId", vulnID)
+	if len(fields) > 0 {
+		keys := make([]string, 0, len(fields))
+		for k := range fields {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			if fields[k] != "" {
+				_ = mw.WriteField(k, fields[k])
+			}
+		}
 	}
 	h := make(textproto.MIMEHeader)
 	safeName := filepath.Base(strings.ReplaceAll(filename, "\\", "/"))
@@ -350,6 +410,20 @@ func (c *OscratClient) uploadAttachmentLocked(base, path, filename, contentType,
 	var out map[string]any
 	_ = json.Unmarshal(raw, &out)
 	return resp.StatusCode, out, nil
+}
+
+func (c *OscratClient) uploadAttachmentLocked(base, path, filename, contentType, description, incidentID, vulnID string, data []byte) (int, map[string]any, error) {
+	fields := map[string]string{}
+	if description != "" {
+		fields["description"] = oscratSanitizeDescription(description, 200)
+	}
+	if incidentID != "" {
+		fields["incidentId"] = incidentID
+	}
+	if vulnID != "" {
+		fields["vulnerabilityId"] = vulnID
+	}
+	return c.uploadMultipartFileLocked(base, path, filename, contentType, fields, data, maxOscratAttachmentBytes)
 }
 
 func mimeTypeForFilename(name string) string {
@@ -577,13 +651,13 @@ func (c *OscratClient) EnsureProduct(productSlug string, meta ProductMeta) (stri
 	return id, created, nil
 }
 
-func (c *OscratClient) findProductLocked(base, slug, productSlug string, meta ProductMeta) (string, string) {
+func (c *OscratClient) findProductRecordLocked(base, slug, productSlug string, meta ProductMeta) (map[string]any, string) {
 	code, prodResp, errStatus := c.authedJSONLocked(base, http.MethodGet, "/api/teams/"+slug+"/products", nil)
 	if errStatus != "" {
-		return "", errStatus
+		return nil, errStatus
 	}
 	if code != http.StatusOK {
-		return "", fmt.Sprintf("oscrat_products_%d", code)
+		return nil, fmt.Sprintf("oscrat_products_%d", code)
 	}
 	targetKeys := []string{normKey(productSlug)}
 	if meta.DisplayName != "" {
@@ -601,43 +675,64 @@ func (c *OscratClient) findProductLocked(base, slug, productSlug string, meta Pr
 			pidStripped := strings.TrimPrefix(pid, "prod_")
 			for _, tk := range targetKeys {
 				if tk != "" && (tk == normKey(pname) || tk == normKey(pacronym) || tk == normKey(pid) || tk == normKey(pidStripped)) {
-					return pid, ""
+					return p, ""
 				}
 			}
 		}
 	}
-	return "", ""
+	return nil, ""
+}
+
+func (c *OscratClient) findProductLocked(base, slug, productSlug string, meta ProductMeta) (string, string) {
+	rec, errStatus := c.findProductRecordLocked(base, slug, productSlug, meta)
+	if errStatus != "" || rec == nil {
+		return "", errStatus
+	}
+	return asString(rec["id"]), ""
 }
 
 func (c *OscratClient) ensureProductLocked(base, slug, productSlug string, meta ProductMeta) (string, bool, string) {
-	pid, errStatus := c.findProductLocked(base, slug, productSlug, meta)
+	return c.ensureProductWithEnrichLocked(base, slug, productSlug, meta, ProductMeta{}, false)
+}
+
+func isPlaceholderProductDescription(desc string) bool {
+	d := strings.TrimSpace(desc)
+	return d == "" || strings.HasPrefix(d, "CRA product ")
+}
+
+func (c *OscratClient) ensureProductWithEnrichLocked(base, slug, productSlug string, resolved, explicit ProductMeta, allowUpdate bool) (string, bool, string) {
+	existing, errStatus := c.findProductRecordLocked(base, slug, productSlug, resolved)
 	if errStatus != "" {
 		return "", false, errStatus
 	}
-	if pid != "" {
+	if existing != nil {
+		pid := asString(existing["id"])
+		if allowUpdate && pid != "" {
+			c.maybeEnrichProductLocked(base, slug, productSlug, existing, resolved, explicit)
+		}
 		return pid, false, ""
 	}
 
-	displayName := oscratSanitizeTitle(meta.DisplayName, 60)
+	displayName := oscratSanitizeTitle(resolved.DisplayName, 60)
 	if displayName == "" {
 		displayName = oscratSanitizeTitle(productSlug, 60)
 	}
 	if displayName == "" {
 		displayName = "CRA Product"
 	}
-	acronym := strings.TrimSpace(meta.Acronym)
+	acronym := strings.TrimSpace(resolved.Acronym)
 	if acronym == "" {
 		acronym = OscratDefaultAcronym(productSlug)
 	}
-	desc := oscratSanitizeDescription(meta.Description, 500)
+	desc := oscratSanitizeDescription(resolved.Description, 500)
 	if desc == "" {
 		desc = oscratSanitizeDescription("CRA product "+productSlug+" managed by crakit", 500)
 	}
-	prodType := strings.TrimSpace(meta.Type)
+	prodType := strings.TrimSpace(resolved.Type)
 	if prodType == "" {
 		prodType = "CONNECTED_DEVICE"
 	}
-	category := strings.TrimSpace(meta.Category)
+	category := strings.TrimSpace(resolved.Category)
 	if category == "" {
 		category = "DEFAULT"
 	}
@@ -660,7 +755,7 @@ func (c *OscratClient) ensureProductLocked(base, slug, productSlug string, meta 
 		}
 	}
 	if code == http.StatusConflict || code == http.StatusBadRequest {
-		if existingID, ferr := c.findProductLocked(base, slug, productSlug, meta); ferr == "" && existingID != "" {
+		if existingID, ferr := c.findProductLocked(base, slug, productSlug, resolved); ferr == "" && existingID != "" {
 			return existingID, false, ""
 		}
 	}
@@ -670,7 +765,66 @@ func (c *OscratClient) ensureProductLocked(base, slug, productSlug string, meta 
 	return "", false, fmt.Sprintf("oscrat_product_create_%d", code)
 }
 
+func (c *OscratClient) maybeEnrichProductLocked(base, slug, productSlug string, existing map[string]any, resolved, explicit ProductMeta) {
+	pid := asString(existing["id"])
+	curName := asString(existing["name"])
+	curAcronym := asString(existing["acronym"])
+	curDesc := asString(existing["description"])
+	curType := asString(existing["type"])
+	curCat := asString(existing["productCategory"])
+
+	if curName == "" {
+		curName = oscratSanitizeTitle(productSlug, 60)
+	}
+	if curAcronym == "" {
+		curAcronym = OscratDefaultAcronym(productSlug)
+	}
+
+	wantAcronym := curAcronym
+	if acr := strings.TrimSpace(explicit.Acronym); acr != "" {
+		wantAcronym = acr
+	}
+	wantDesc := curDesc
+	if expDesc := oscratSanitizeDescription(explicit.Description, 500); expDesc != "" {
+		wantDesc = expDesc
+	} else if cand := oscratSanitizeDescription(resolved.Description, 500); cand != "" && isPlaceholderProductDescription(curDesc) && cand != curDesc {
+		wantDesc = cand
+	}
+	wantType := curType
+	if t := strings.TrimSpace(explicit.Type); t != "" {
+		wantType = t
+	} else if curType == "" && strings.TrimSpace(resolved.Type) != "" {
+		wantType = strings.TrimSpace(resolved.Type)
+	}
+	wantCat := curCat
+	if cat := strings.TrimSpace(explicit.Category); cat != "" {
+		wantCat = cat
+	} else if curCat == "" && strings.TrimSpace(resolved.Category) != "" {
+		wantCat = strings.TrimSpace(resolved.Category)
+	}
+
+	if wantAcronym == curAcronym && wantDesc == curDesc && wantType == curType && wantCat == curCat {
+		return
+	}
+	body := map[string]any{
+		"name":        curName,
+		"acronym":     wantAcronym,
+		"description": wantDesc,
+	}
+	if wantType != "" {
+		body["type"] = wantType
+	}
+	if wantCat != "" {
+		body["productCategory"] = wantCat
+	}
+	_, _, _ = c.authedJSONLocked(base, http.MethodPut, "/api/teams/"+slug+"/products/"+url.PathEscape(pid), body)
+}
+
 func (c *OscratClient) ensureVersionLocked(base, slug, productID, rawVersion, releaseDate string) (string, string) {
+	return c.ensureVersionWithDatesLocked(base, slug, productID, rawVersion, releaseDate, "")
+}
+
+func (c *OscratClient) ensureVersionWithDatesLocked(base, slug, productID, rawVersion, releaseDate, supportEndDate string) (string, string) {
 	pEsc := url.PathEscape(productID)
 	sanVer := oscratSanitizeVersion(rawVersion)
 
@@ -686,7 +840,21 @@ func (c *OscratClient) ensureVersionLocked(base, slug, productID, rawVersion, re
 			v, _ := item.(map[string]any)
 			vv := asString(v["version"])
 			if vv == rawVersion || vv == sanVer {
-				return asString(v["id"]), ""
+				vid := asString(v["id"])
+				if vid != "" {
+					upd := map[string]any{}
+					if releaseDate != "" && asString(v["releaseDate"]) == "" {
+						upd["releaseDate"] = releaseDate
+					}
+					if supportEndDate != "" && asString(v["supportEndDate"]) != supportEndDate {
+						upd["supportEndDate"] = supportEndDate
+					}
+					if len(upd) > 0 {
+						_, _, _ = c.authedJSONLocked(base, http.MethodPut,
+							"/api/teams/"+slug+"/products/"+pEsc+"/versions/"+url.PathEscape(vid), upd)
+					}
+				}
+				return vid, ""
 			}
 		}
 	}
@@ -697,6 +865,9 @@ func (c *OscratClient) ensureVersionLocked(base, slug, productID, rawVersion, re
 	}
 	if releaseDate != "" {
 		payload["releaseDate"] = releaseDate
+	}
+	if supportEndDate != "" {
+		payload["supportEndDate"] = supportEndDate
 	}
 	code, created, errStatus := c.authedJSONLocked(base, http.MethodPost, "/api/teams/"+slug+"/products/"+pEsc+"/versions", payload)
 	if errStatus != "" {
@@ -840,8 +1011,21 @@ func buildVulnDescription(ev *StoredEvent) string {
 	if ev.CVSS != nil {
 		parts = append(parts, fmt.Sprintf("CVSS: %.1f.", *ev.CVSS))
 	}
+	if ev.EPSS != nil {
+		if ev.EPSSPercentile != nil {
+			parts = append(parts, fmt.Sprintf("EPSS: %.3f (p%.0f).", *ev.EPSS, *ev.EPSSPercentile*100))
+		} else {
+			parts = append(parts, fmt.Sprintf("EPSS: %.3f.", *ev.EPSS))
+		}
+	}
 	if ev.KEV || ev.ActivelyExploited {
 		parts = append(parts, "KEV or actively exploited (Art. 14 deadlines tracked, human submission required).")
+	}
+	if ev.PatchedVersion != "" {
+		parts = append(parts, "Patched version: "+ev.PatchedVersion+".")
+	}
+	if ev.Recommendation != "" {
+		parts = append(parts, "Remediation: "+ev.Recommendation+".")
 	}
 	if ev.ExistingVEXStatus != "" {
 		vexLine := "VEX: " + ev.ExistingVEXStatus
@@ -857,6 +1041,63 @@ func buildVulnDescription(ev *StoredEvent) string {
 		parts = append(parts, "Event: "+ev.EventID+".")
 	}
 	return oscratSanitizeDescription(strings.Join(parts, " "), 500)
+}
+
+func canonicalAdvisoryURL(id string) string {
+	id = strings.TrimSpace(id)
+	switch {
+	case strings.HasPrefix(id, "CVE-"):
+		return "https://nvd.nist.gov/vuln/detail/" + id
+	case strings.HasPrefix(id, "GHSA-"):
+		return "https://github.com/advisories/" + id
+	case strings.HasPrefix(id, "OSV-"), strings.HasPrefix(id, "RUSTSEC-"), strings.HasPrefix(id, "PYSEC-"):
+		return "https://osv.dev/vulnerability/" + id
+	default:
+		return ""
+	}
+}
+
+func extractReferenceURLs(raw any, vulnID string) []string {
+	var out []string
+	addURL := func(u string) {
+		u = strings.TrimRight(strings.TrimSpace(u), ".,;)")
+		if len(out) >= 10 || u == "" {
+			return
+		}
+		if !strings.HasPrefix(u, "https://") && !strings.HasPrefix(u, "http://") {
+			return
+		}
+		out = appendUniqueString(out, u)
+	}
+	if canon := canonicalAdvisoryURL(vulnID); canon != "" {
+		addURL(canon)
+	}
+	switch v := raw.(type) {
+	case string:
+		for _, m := range httpURLRe.FindAllString(v, 10) {
+			addURL(m)
+		}
+	case []string:
+		for _, s := range v {
+			for _, m := range httpURLRe.FindAllString(s, 10) {
+				addURL(m)
+			}
+		}
+	case []any:
+		for _, item := range v {
+			switch it := item.(type) {
+			case string:
+				for _, m := range httpURLRe.FindAllString(it, 10) {
+					addURL(m)
+				}
+			case map[string]any:
+				if u := asString(it["url"]); u != "" {
+					addURL(u)
+				}
+			}
+		}
+	}
+	return out
 }
 
 func (c *OscratClient) forwardApp(ev *StoredEvent) string {
@@ -891,6 +1132,11 @@ func (c *OscratClient) forwardApp(ev *StoredEvent) string {
 	vulnStatus := mapVEXToOscratStatus(ev.ExistingVEXStatus, ev.Suppressed)
 	vulnSeverity := mapOscratSeverity(ev)
 	vulnDesc := buildVulnDescription(ev)
+	vendor := strings.TrimSpace(ev.AffectedVendor)
+	if vendor == "" {
+		vendor = extractPURLVendor(ev.PURL)
+	}
+	refs := extractReferenceURLs(ev.References, ev.CVE)
 
 	payload := map[string]any{
 		"name":                 vulnName,
@@ -908,11 +1154,11 @@ func (c *OscratClient) forwardApp(ev *StoredEvent) string {
 	} else if !isOscratCVEFormat(ev.CVE) {
 		payload["advisoryId"] = ev.CVE
 	}
-	if vendor := extractPURLVendor(ev.PURL); vendor != "" {
-		payload["affectedVendor"] = vendor
+	if vendor != "" {
+		payload["affectedVendor"] = oscratSanitizeTitle(vendor, 60)
 	}
-	if len(ev.References) > 0 {
-		payload["references"] = ev.References
+	if len(refs) > 0 {
+		payload["references"] = refs
 	}
 
 	vulnPath := "/api/teams/" + slug + "/products/" + pEsc + "/versions/" + vEsc + "/vulnerabilities"
@@ -926,7 +1172,7 @@ func (c *OscratClient) forwardApp(ev *StoredEvent) string {
 	case code == http.StatusOK || code == http.StatusCreated:
 		result = "oscrat_created"
 	case code == http.StatusConflict:
-		result = c.maybeUpdateExistingVulnLocked(base, vulnPath, vulnName, ev, vulnStatus, vulnSeverity, vulnDesc)
+		result = c.maybeUpdateExistingVulnLocked(base, vulnPath, vulnName, ev, vulnStatus, vulnSeverity, vulnDesc, vendor, refs)
 	default:
 		return fmt.Sprintf("oscrat_http_%d", code)
 	}
@@ -937,7 +1183,7 @@ func (c *OscratClient) forwardApp(ev *StoredEvent) string {
 	return result
 }
 
-func (c *OscratClient) maybeUpdateExistingVulnLocked(base, vulnPath, vulnName string, ev *StoredEvent, wantStatus, wantSeverity, wantDesc string) string {
+func (c *OscratClient) maybeUpdateExistingVulnLocked(base, vulnPath, vulnName string, ev *StoredEvent, wantStatus, wantSeverity, wantDesc, vendor string, refs []string) string {
 	// Only fetch and update when we carry a VEX/triage status update or KEV escalation.
 	if ev.ExistingVEXStatus == "" && !ev.Suppressed && !ev.KEV && !ev.ActivelyExploited {
 		return "oscrat_exists"
@@ -964,11 +1210,18 @@ func (c *OscratClient) maybeUpdateExistingVulnLocked(base, vulnPath, vulnName st
 		if curStatus == wantStatus && curSeverity == wantSeverity && ev.ExistingVEXStatus == "" {
 			return "oscrat_exists"
 		}
-		uCode, _, uErr := c.authedJSONLocked(base, http.MethodPut, vulnPath+"/"+url.PathEscape(vid), map[string]any{
+		upd := map[string]any{
 			"status":      wantStatus,
 			"severity":    wantSeverity,
 			"description": wantDesc,
-		})
+		}
+		if vendor != "" && asString(v["affectedVendor"]) == "" {
+			upd["affectedVendor"] = oscratSanitizeTitle(vendor, 60)
+		}
+		if len(refs) > 0 {
+			upd["references"] = refs
+		}
+		uCode, _, uErr := c.authedJSONLocked(base, http.MethodPut, vulnPath+"/"+url.PathEscape(vid), upd)
 		if uErr == "" && (uCode == http.StatusOK || uCode == http.StatusCreated) {
 			return "oscrat_updated"
 		}
@@ -997,6 +1250,9 @@ func (c *OscratClient) syncIncidentAndDeadlinesLocked(base, slug, productID, ver
 		incScope := oscratSanitizeDescription(fmt.Sprintf(
 			"Product %s version %s component %s", ev.Product, ev.Version, ev.PURL,
 		), 500)
+		incAssets := oscratSanitizeDescription(fmt.Sprintf(
+			"Component %s in %s %s", ev.PURL, ev.Product, ev.Version,
+		), 500)
 		incPath := "/api/teams/" + slug + "/products/" + pEsc + "/versions/" + vEsc + "/incidents"
 		code, resp, errStatus := c.authedJSONLocked(base, http.MethodPost, incPath, map[string]any{
 			"name":            incName,
@@ -1008,6 +1264,7 @@ func (c *OscratClient) syncIncidentAndDeadlinesLocked(base, slug, productID, ver
 			"dateOfDetection": detDate,
 			"description":     incDesc,
 			"scope":           incScope,
+			"assetDetails":    incAssets,
 		})
 		if errStatus == "" && (code == http.StatusOK || code == http.StatusCreated) && resp != nil {
 			if d, ok := resp["data"].(map[string]any); ok {
@@ -1083,10 +1340,397 @@ func (c *OscratClient) syncIncidentAndDeadlinesLocked(base, slug, productID, ver
 	}
 }
 
-// SyncRelease populates OSCRAT product, version, SBOM attachments, and release/signing evidence documentation.
+type parsedOscratRepo struct {
+	provider     string
+	user         string
+	name         string
+	canonicalURL string
+}
+
+func parseOscratRepository(rawURL string) (parsedOscratRepo, bool) {
+	s := strings.TrimSpace(rawURL)
+	if s == "" {
+		return parsedOscratRepo{}, false
+	}
+	if strings.HasPrefix(s, "git@") {
+		rest := strings.TrimPrefix(s, "git@")
+		if host, pathPart, ok := strings.Cut(rest, ":"); ok && host != "" && pathPart != "" {
+			s = "https://" + host + "/" + strings.TrimLeft(pathPart, "/")
+		}
+	}
+	u, err := url.Parse(s)
+	if err != nil || !strings.EqualFold(u.Scheme, "https") {
+		return parsedOscratRepo{}, false
+	}
+	host := strings.ToLower(u.Hostname())
+	var provider, domain string
+	switch host {
+	case "github.com":
+		provider, domain = "GITHUB", "github.com"
+	case "gitlab.com":
+		provider, domain = "GITLAB", "gitlab.com"
+	case "bitbucket.org":
+		provider, domain = "BITBUCKET", "bitbucket.org"
+	default:
+		return parsedOscratRepo{}, false
+	}
+	cleanPath := strings.Trim(u.Path, "/")
+	cleanPath = strings.TrimSuffix(cleanPath, ".git")
+	parts := strings.Split(cleanPath, "/")
+	if len(parts) != 2 {
+		return parsedOscratRepo{}, false
+	}
+	user, name := strings.TrimSpace(parts[0]), strings.TrimSpace(parts[1])
+	if len(user) == 0 || len(user) > 100 || !oscratRepoUserRe.MatchString(user) {
+		return parsedOscratRepo{}, false
+	}
+	if len(name) == 0 || len(name) > 100 || !oscratRepoNameRe.MatchString(name) {
+		return parsedOscratRepo{}, false
+	}
+	return parsedOscratRepo{
+		provider:     provider,
+		user:         user,
+		name:         name,
+		canonicalURL: fmt.Sprintf("https://%s/%s/%s", domain, user, name),
+	}, true
+}
+
+func truncateStr(s string, maxLen int) string {
+	s = strings.TrimSpace(s)
+	if maxLen > 0 && len(s) > maxLen {
+		return s[:maxLen]
+	}
+	return s
+}
+
+func resolveGitTargets(rel ReleaseEvidence) (branch, tag, commit string) {
+	if sha := strings.TrimSpace(rel.CommitSHA); oscratCommitSHARe.MatchString(sha) {
+		commit = strings.ToLower(sha)
+	}
+	branch = truncateStr(rel.GitBranch, 100)
+	tag = truncateStr(rel.GitTag, 100)
+
+	ref := strings.TrimSpace(rel.GitRef)
+	if ref == "" {
+		return branch, tag, commit
+	}
+	refType := strings.ToLower(strings.TrimSpace(rel.GitRefType))
+	switch {
+	case strings.HasPrefix(ref, "refs/tags/"):
+		if tag == "" {
+			tag = truncateStr(strings.TrimPrefix(ref, "refs/tags/"), 100)
+		}
+	case strings.HasPrefix(ref, "refs/heads/"):
+		if branch == "" {
+			branch = truncateStr(strings.TrimPrefix(ref, "refs/heads/"), 100)
+		}
+	case refType == "tag":
+		if tag == "" {
+			tag = truncateStr(ref, 100)
+		}
+	case refType == "branch":
+		if branch == "" {
+			branch = truncateStr(ref, 100)
+		}
+	default:
+		ver := strings.TrimSpace(rel.Version)
+		looksLikeTag := (ver != "" && (ref == ver || ref == "v"+strings.TrimPrefix(ver, "v"))) ||
+			(len(ref) >= 2 && (ref[0] == 'v' || ref[0] == 'V') && ref[1] >= '0' && ref[1] <= '9')
+		if looksLikeTag {
+			if tag == "" {
+				tag = truncateStr(ref, 100)
+			}
+		} else if branch == "" {
+			branch = truncateStr(ref, 100)
+		}
+	}
+	return branch, tag, commit
+}
+
+func inferOscratProductType(rel ReleaseEvidence, sbomMeta SBOMMetadata) string {
+	if t := strings.TrimSpace(rel.ProductMeta.Type); t != "" {
+		return t
+	}
+	if hasRole(rel.Files, "firmware") || strings.TrimSpace(rel.HawkbitType) != "" {
+		return "CONNECTED_DEVICE"
+	}
+	switch strings.ToLower(strings.TrimSpace(sbomMeta.ComponentType)) {
+	case "firmware":
+		return "FIRMWARE"
+	case "device", "device-driver":
+		return "CONNECTED_DEVICE"
+	case "operating-system":
+		return "SYSTEM_SOFTWARE"
+	case "application", "library", "framework", "container", "platform":
+		return "APPLICATION_SOFTWARE"
+	default:
+		return "CONNECTED_DEVICE"
+	}
+}
+
+func isGenericCrakitVendor(vendor, product string) bool {
+	v := strings.TrimSpace(vendor)
+	return v == "" || v == "crakit / "+product
+}
+
+func buildReleaseProductDescription(rel ReleaseEvidence, sbomMeta SBOMMetadata) string {
+	if explicit := strings.TrimSpace(rel.ProductMeta.Description); explicit != "" {
+		return oscratSanitizeDescription(explicit, 500)
+	}
+	var parts []string
+	supplier := strings.TrimSpace(sbomMeta.Supplier)
+	if supplier == "" && !isGenericCrakitVendor(rel.Vendor, rel.Product) {
+		supplier = strings.TrimSpace(rel.Vendor)
+	}
+	if sbomMeta.ComponentDesc != "" {
+		parts = append(parts, sbomMeta.ComponentDesc)
+	} else if supplier != "" {
+		parts = append(parts, fmt.Sprintf("CRA product %s by %s", rel.Product, supplier))
+	} else {
+		parts = append(parts, fmt.Sprintf("CRA product %s", rel.Product))
+	}
+	if rel.RepositoryURL != "" {
+		parts = append(parts, "Repo: "+rel.RepositoryURL)
+	}
+	if sha := strings.TrimSpace(rel.CommitSHA); sha != "" {
+		shortSHA := sha
+		if len(shortSHA) > 12 {
+			shortSHA = shortSHA[:12]
+		}
+		parts = append(parts, "Commit: "+shortSHA)
+	}
+	if rel.CIRunURL != "" {
+		parts = append(parts, "CI: "+rel.CIRunURL)
+	}
+	if sbomMeta.ComponentCount > 0 {
+		parts = append(parts, fmt.Sprintf("SBOM: %d components", sbomMeta.ComponentCount))
+	}
+	if len(sbomMeta.Licenses) > 0 {
+		lics := sbomMeta.Licenses
+		if len(lics) > 3 {
+			lics = lics[:3]
+		}
+		parts = append(parts, "Licenses: "+strings.Join(lics, ", "))
+	}
+	for _, f := range rel.Files {
+		if f.field == "firmware" && len(f.sha256) >= 16 {
+			parts = append(parts, "Firmware SHA256: "+f.sha256[:16])
+			break
+		}
+	}
+	return oscratSanitizeDescription(strings.Join(parts, ". "), 500)
+}
+
+func (c *OscratClient) syncRepositoryLocked(base, slug, productID, versionID string, rel ReleaseEvidence) string {
+	parsed, ok := parseOscratRepository(rel.RepositoryURL)
+	if !ok {
+		if strings.TrimSpace(rel.RepositoryURL) == "" {
+			return ""
+		}
+		return "skipped_unsupported_provider"
+	}
+
+	repoPath := fmt.Sprintf("/api/teams/%s/products/%s/versions/%s/repositories",
+		slug, url.PathEscape(productID), url.PathEscape(versionID))
+	code, resp, errStatus := c.authedJSONLocked(base, http.MethodGet, repoPath, nil)
+	if errStatus != "" || code == http.StatusNotFound || code == http.StatusMethodNotAllowed {
+		return "skipped"
+	}
+
+	branch, tag, commit := resolveGitTargets(rel)
+	payload := map[string]any{
+		"name":          parsed.name,
+		"provider":      parsed.provider,
+		"repositoryUrl": parsed.canonicalURL,
+		"user":          parsed.user,
+		"authType":      "PUBLIC",
+		"targetBranch":  nil,
+		"targetTag":     nil,
+		"targetCommit":  nil,
+	}
+	if branch != "" {
+		payload["targetBranch"] = branch
+	}
+	if tag != "" {
+		payload["targetTag"] = tag
+	}
+	if commit != "" {
+		payload["targetCommit"] = commit
+	}
+
+	if code == http.StatusOK && resp != nil {
+		if existing, ok := resp["data"].(map[string]any); ok && existing != nil {
+			repoID := asString(existing["id"])
+			if repoID != "" {
+				if asString(existing["authType"]) == "PERSONAL_ACCESS_TOKEN" {
+					return "exists"
+				}
+				uCode, _, uErr := c.authedJSONLocked(base, http.MethodPut, repoPath+"/"+url.PathEscape(repoID), payload)
+				if uErr != "" {
+					return "error_" + uErr
+				}
+				if uCode == http.StatusOK || uCode == http.StatusCreated {
+					return "updated"
+				}
+				return fmt.Sprintf("error_http_%d", uCode)
+			}
+		}
+	}
+
+	cCode, _, cErr := c.authedJSONLocked(base, http.MethodPost, repoPath, payload)
+	if cErr != "" {
+		return "error_" + cErr
+	}
+	if cCode == http.StatusOK || cCode == http.StatusCreated {
+		return "created"
+	}
+	return fmt.Sprintf("error_http_%d", cCode)
+}
+
+func (c *OscratClient) syncSbomReportLocked(base, slug, productID, versionID string, rel ReleaseEvidence, sbomCandidates []uploadedFile) string {
+	if len(sbomCandidates) == 0 {
+		return ""
+	}
+	listPath := fmt.Sprintf("/api/teams/%s/products/%s/versions/%s/sbom-reports",
+		slug, url.PathEscape(productID), url.PathEscape(versionID))
+	code, resp, errStatus := c.authedJSONLocked(base, http.MethodGet, listPath, nil)
+	if errStatus != "" || code == http.StatusNotFound || code == http.StatusMethodNotAllowed {
+		return "skipped"
+	}
+	if code == http.StatusOK && resp != nil {
+		if arr, ok := resp["data"].([]any); ok {
+			for _, item := range arr {
+				rep, _ := item.(map[string]any)
+				st := strings.ToUpper(asString(rep["status"]))
+				if st == "" {
+					if job, ok := rep["job"].(map[string]any); ok {
+						st = strings.ToUpper(asString(job["status"]))
+					}
+				}
+				if st == "PENDING" || st == "IN_PROGRESS" || st == "COMPLETED" {
+					return "exists"
+				}
+			}
+		}
+	}
+
+	var xmlBytes []byte
+	var xmlName string
+	// Prefer a CycloneDX XML SBOM if already uploaded; otherwise convert CycloneDX JSON to XML.
+	for _, sf := range sbomCandidates {
+		raw, err := os.ReadFile(sf.path)
+		if err != nil || len(raw) == 0 {
+			continue
+		}
+		if isXMLBytes(raw) {
+			xmlBytes = raw
+			baseName := filepath.Base(sf.name)
+			if !strings.HasSuffix(strings.ToLower(baseName), ".xml") {
+				baseName += ".xml"
+			}
+			xmlName = baseName
+			break
+		}
+	}
+	if len(xmlBytes) == 0 {
+		for _, sf := range sbomCandidates {
+			raw, err := os.ReadFile(sf.path)
+			if err != nil || len(raw) == 0 {
+				continue
+			}
+			converted, err := cyclonedxJSONToXML(raw)
+			if err != nil {
+				continue
+			}
+			xmlBytes = converted
+			stem := filepath.Base(sf.name)
+			for _, suf := range []string{".cdx.json", ".cyclonedx.json", ".json"} {
+				if strings.HasSuffix(strings.ToLower(stem), suf) {
+					stem = stem[:len(stem)-len(suf)]
+					break
+				}
+			}
+			if stem == "" {
+				stem = rel.Product
+			}
+			xmlName = stem + ".cyclonedx.xml"
+			break
+		}
+	}
+	if len(xmlBytes) == 0 {
+		return "skipped_unsupported_format"
+	}
+
+	const maxOscratSbomImportBytes = 100 << 20
+	impPath := listPath + "/import"
+	uCode, _, uErr := c.uploadMultipartFileLocked(base, impPath, xmlName, "application/xml", nil, xmlBytes, maxOscratSbomImportBytes)
+	if uErr != nil {
+		return "error_upload"
+	}
+	if uCode == http.StatusOK || uCode == http.StatusCreated {
+		return "created"
+	}
+	return fmt.Sprintf("error_http_%d", uCode)
+}
+
+func (c *OscratClient) syncConfigScanReportsLocked(base, slug, productID, versionID string, scanFiles []uploadedFile) string {
+	if len(scanFiles) == 0 {
+		return ""
+	}
+	listPath := fmt.Sprintf("/api/teams/%s/products/%s/versions/%s/configuration-scan-reports",
+		slug, url.PathEscape(productID), url.PathEscape(versionID))
+	code, resp, errStatus := c.authedJSONLocked(base, http.MethodGet, listPath, nil)
+	if errStatus != "" || code == http.StatusNotFound || code == http.StatusMethodNotAllowed {
+		return "skipped"
+	}
+	if code == http.StatusOK && resp != nil {
+		if arr, ok := resp["data"].([]any); ok {
+			for _, item := range arr {
+				rep, _ := item.(map[string]any)
+				st := strings.ToUpper(asString(rep["status"]))
+				if st == "" {
+					if job, ok := rep["job"].(map[string]any); ok {
+						st = strings.ToUpper(asString(job["status"]))
+					}
+				}
+				if st == "PENDING" || st == "IN_PROGRESS" || st == "COMPLETED" {
+					return "exists"
+				}
+			}
+		}
+	}
+
+	const maxOscratScanImportBytes = 100 << 20
+	for _, sf := range scanFiles {
+		raw, err := os.ReadFile(sf.path)
+		if err != nil || len(raw) == 0 || !isXMLBytes(raw) {
+			continue
+		}
+		name := filepath.Base(sf.name)
+		if !strings.HasSuffix(strings.ToLower(name), ".xml") {
+			name += ".xml"
+		}
+		uCode, _, uErr := c.uploadMultipartFileLocked(base, listPath+"/import", name, "application/xml", nil, raw, maxOscratScanImportBytes)
+		if uErr != nil {
+			return "error_upload"
+		}
+		if uCode == http.StatusOK || uCode == http.StatusCreated {
+			return "created"
+		}
+		return fmt.Sprintf("error_http_%d", uCode)
+	}
+	return "skipped_unsupported_format"
+}
+
+// SyncRelease populates OSCRAT product, version, repository, SBOM report, attachments, and docs.
 func (c *OscratClient) SyncRelease(rel ReleaseEvidence) string {
+	return c.SyncReleaseDetailed(rel).Status
+}
+
+// SyncReleaseDetailed populates OSCRAT for a release and returns per-resource sync statuses.
+func (c *OscratClient) SyncReleaseDetailed(rel ReleaseEvidence) ReleaseSyncResult {
 	if !c.appConfigured() {
-		return "skipped_not_configured"
+		return ReleaseSyncResult{Status: "skipped_not_configured"}
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -1095,41 +1739,9 @@ func (c *OscratClient) SyncRelease(rel ReleaseEvidence) string {
 	slug := url.PathEscape(c.cfg.OscratTeamSlug)
 
 	if errStatus := c.ensureTeamLocked(base); errStatus != "" {
-		return errStatus
+		return ReleaseSyncResult{Status: errStatus}
 	}
 
-	meta := rel.ProductMeta
-	if meta.Type == "" {
-		if rel.HawkbitType == "app" || rel.HawkbitType == "application" {
-			meta.Type = "APPLICATION_SOFTWARE"
-		} else {
-			meta.Type = "CONNECTED_DEVICE"
-		}
-	}
-	if meta.Description == "" && rel.Vendor != "" {
-		meta.Description = fmt.Sprintf("CRA product %s by %s (auto-populated by crakit)", rel.Product, rel.Vendor)
-	}
-
-	productID, _, errStatus := c.ensureProductLocked(base, slug, rel.Product, meta)
-	if errStatus != "" {
-		return errStatus
-	}
-
-	relDate := strings.TrimSpace(rel.ReleaseDate)
-	if relDate == "" {
-		relDate = time.Now().UTC().Format(time.RFC3339)
-	}
-	versionID, errStatus := c.ensureVersionLocked(base, slug, productID, rel.Version, relDate)
-	if errStatus != "" {
-		return errStatus
-	}
-
-	pEsc := url.PathEscape(productID)
-	vEsc := url.PathEscape(versionID)
-	attPath := fmt.Sprintf("/api/teams/%s/products/%s/versions/%s/attachments", slug, pEsc, vEsc)
-	existingAtts := c.existingVersionAttachmentsLocked(base, slug, productID, versionID)
-
-	// Upload SBOM attachments (CycloneDX JSON/XML or converted CycloneDX from SPDX).
 	sbomCandidates := rel.SBOMFiles
 	if len(sbomCandidates) == 0 {
 		for _, f := range rel.Files {
@@ -1138,6 +1750,43 @@ func (c *OscratClient) SyncRelease(rel ReleaseEvidence) string {
 			}
 		}
 	}
+	sbomMeta := extractSBOMMetadataFromFiles(sbomCandidates)
+
+	explicitMeta := rel.ProductMeta
+	resolvedMeta := rel.ProductMeta
+	resolvedMeta.Type = inferOscratProductType(rel, sbomMeta)
+	resolvedMeta.Description = buildReleaseProductDescription(rel, sbomMeta)
+
+	productID, _, errStatus := c.ensureProductWithEnrichLocked(base, slug, rel.Product, resolvedMeta, explicitMeta, true)
+	if errStatus != "" {
+		return ReleaseSyncResult{Status: errStatus}
+	}
+
+	relDate := strings.TrimSpace(rel.ReleaseDate)
+	if relDate == "" && sbomMeta.Timestamp != "" {
+		if t, err := time.Parse(time.RFC3339, sbomMeta.Timestamp); err == nil {
+			relDate = t.UTC().Format(time.RFC3339)
+		}
+	}
+	if relDate == "" {
+		relDate = time.Now().UTC().Format(time.RFC3339)
+	}
+	versionID, errStatus := c.ensureVersionWithDatesLocked(base, slug, productID, rel.Version, relDate, strings.TrimSpace(rel.SupportEndDate))
+	if errStatus != "" {
+		return ReleaseSyncResult{Status: errStatus}
+	}
+
+	res := ReleaseSyncResult{Status: "synced"}
+	res.RepositoryStatus = c.syncRepositoryLocked(base, slug, productID, versionID, rel)
+	res.SbomReportStatus = c.syncSbomReportLocked(base, slug, productID, versionID, rel, sbomCandidates)
+	res.ConfigScanStatus = c.syncConfigScanReportsLocked(base, slug, productID, versionID, rel.ConfigScanFiles)
+
+	pEsc := url.PathEscape(productID)
+	vEsc := url.PathEscape(versionID)
+	attPath := fmt.Sprintf("/api/teams/%s/products/%s/versions/%s/attachments", slug, pEsc, vEsc)
+	existingAtts := c.existingVersionAttachmentsLocked(base, slug, productID, versionID)
+
+	// Upload SBOM attachments (CycloneDX JSON/XML or converted CycloneDX from SPDX).
 	for _, sf := range sbomCandidates {
 		if sf.size <= 0 || sf.size > maxOscratAttachmentBytes {
 			continue
@@ -1179,16 +1828,32 @@ func (c *OscratClient) SyncRelease(rel ReleaseEvidence) string {
 		})
 	}
 	manifest := map[string]any{
-		"schema":         "crakit.release-evidence.v1",
-		"product":        rel.Product,
-		"version":        rel.Version,
-		"vendor":         rel.Vendor,
-		"release_date":   relDate,
-		"repository_url": rel.RepositoryURL,
-		"commit_sha":     rel.CommitSHA,
-		"dtrack_status":  rel.DTrackStatus,
-		"hawkbit_status": rel.HawkbitStatus,
-		"artifacts":      artifacts,
+		"schema":           "crakit.release-evidence.v1",
+		"product":          rel.Product,
+		"version":          rel.Version,
+		"vendor":           rel.Vendor,
+		"release_date":     relDate,
+		"support_end_date": rel.SupportEndDate,
+		"repository_url":   rel.RepositoryURL,
+		"git_ref":          rel.GitRef,
+		"commit_sha":       rel.CommitSHA,
+		"ci_workflow":      rel.CIWorkflow,
+		"ci_run_id":        rel.CIRunID,
+		"ci_run_url":       rel.CIRunURL,
+		"dtrack_status":    rel.DTrackStatus,
+		"hawkbit_status":   rel.HawkbitStatus,
+		"artifacts":        artifacts,
+	}
+	if sbomMeta.Format != "" {
+		manifest["sbom_metadata"] = map[string]any{
+			"format":          sbomMeta.Format,
+			"spec_version":    sbomMeta.SpecVersion,
+			"timestamp":       sbomMeta.Timestamp,
+			"component_count": sbomMeta.ComponentCount,
+			"supplier":        sbomMeta.Supplier,
+			"licenses":        sbomMeta.Licenses,
+			"tools":           sbomMeta.Tools,
+		}
 	}
 	if rel.SigningKey != "" || rel.SigningKeyHash != "" {
 		manifest["signing"] = map[string]any{
@@ -1210,13 +1875,13 @@ func (c *OscratClient) SyncRelease(rel ReleaseEvidence) string {
 
 	// Upsert Annex VII Markdown release & signing evidence documentation for this version.
 	docTitle := fmt.Sprintf("Release Evidence %s %s", rel.Product, oscratSanitizeVersion(rel.Version))
-	docMD := renderReleaseEvidenceMarkdown(rel, relDate, bucket)
+	docMD := renderReleaseEvidenceMarkdown(rel, sbomMeta, relDate, bucket)
 	_ = c.upsertDocumentationLocked(base, slug, docTitle, docMD, productID, versionID)
 
-	return "synced"
+	return res
 }
 
-func renderReleaseEvidenceMarkdown(rel ReleaseEvidence, relDate, bucket string) string {
+func renderReleaseEvidenceMarkdown(rel ReleaseEvidence, sbomMeta SBOMMetadata, relDate, bucket string) string {
 	var b strings.Builder
 	verSeg := "v" + strings.TrimPrefix(rel.Version, "v")
 	fmt.Fprintf(&b, "# Release Evidence: %s %s\n\n", rel.Product, rel.Version)
@@ -1226,17 +1891,53 @@ func renderReleaseEvidenceMarkdown(rel ReleaseEvidence, relDate, bucket string) 
 		fmt.Fprintf(&b, "- Vendor: %s\n", rel.Vendor)
 	}
 	fmt.Fprintf(&b, "- Release timestamp (UTC): `%s`\n", relDate)
+	if rel.SupportEndDate != "" {
+		fmt.Fprintf(&b, "- Support end date: `%s`\n", rel.SupportEndDate)
+	}
 	if rel.RepositoryURL != "" {
 		fmt.Fprintf(&b, "- Source repository: `%s`\n", rel.RepositoryURL)
 	}
+	if rel.GitRef != "" {
+		fmt.Fprintf(&b, "- Git ref: `%s`\n", rel.GitRef)
+	}
 	if rel.CommitSHA != "" {
 		fmt.Fprintf(&b, "- Commit SHA: `%s`\n", rel.CommitSHA)
+	}
+	if rel.CIWorkflow != "" {
+		fmt.Fprintf(&b, "- CI workflow: `%s`\n", rel.CIWorkflow)
+	}
+	if rel.CIRunURL != "" {
+		fmt.Fprintf(&b, "- CI run: %s\n", rel.CIRunURL)
+	} else if rel.CIRunID != "" {
+		fmt.Fprintf(&b, "- CI run ID: `%s`\n", rel.CIRunID)
 	}
 	if rel.DTrackStatus != "" {
 		fmt.Fprintf(&b, "- Dependency-Track SBOM ingest: `%s`\n", rel.DTrackStatus)
 	}
 	if rel.HawkbitStatus != "" {
 		fmt.Fprintf(&b, "- hawkBit OTA publication: `%s`\n", rel.HawkbitStatus)
+	}
+
+	if sbomMeta.Format != "" {
+		b.WriteString("\n## SBOM Summary\n\n")
+		fmt.Fprintf(&b, "- Format: `%s`", sbomMeta.Format)
+		if sbomMeta.SpecVersion != "" {
+			fmt.Fprintf(&b, " `%s`", sbomMeta.SpecVersion)
+		}
+		b.WriteByte('\n')
+		fmt.Fprintf(&b, "- Components: `%d`\n", sbomMeta.ComponentCount)
+		if sbomMeta.Supplier != "" {
+			fmt.Fprintf(&b, "- Supplier: %s\n", sbomMeta.Supplier)
+		}
+		if len(sbomMeta.Licenses) > 0 {
+			fmt.Fprintf(&b, "- Licenses: %s\n", strings.Join(sbomMeta.Licenses, ", "))
+		}
+		if len(sbomMeta.Tools) > 0 {
+			fmt.Fprintf(&b, "- Generating tools: %s\n", strings.Join(sbomMeta.Tools, ", "))
+		}
+		if sbomMeta.Timestamp != "" {
+			fmt.Fprintf(&b, "- SBOM timestamp: `%s`\n", sbomMeta.Timestamp)
+		}
 	}
 
 	b.WriteString("\n## Archived Artifacts and SHA-256 Digests\n\n")
@@ -1404,17 +2105,24 @@ func SyncDTrackFindings(cfg Config, oscrat *OscratClient) (projectsCount, findin
 		projectsCount++
 		var findings []struct {
 			Component struct {
-				Name    string `json:"name"`
-				Version string `json:"version"`
-				PURL    string `json:"purl"`
+				Name      string `json:"name"`
+				Group     string `json:"group"`
+				Publisher string `json:"publisher"`
+				Version   string `json:"version"`
+				PURL      string `json:"purl"`
 			} `json:"component"`
 			Vulnerability struct {
 				VulnID          string  `json:"vulnId"`
 				CVSSv3          float64 `json:"cvssV3BaseScore"`
 				CVSSv3Alt       float64 `json:"cvssv3"`
+				EPSSScore       float64 `json:"epssScore"`
+				EPSSPercentile  float64 `json:"epssPercentile"`
 				KEV             bool    `json:"kev"`
 				IsKEV           bool    `json:"isKev"`
 				ActivelyExploit bool    `json:"activelyExploited"`
+				Recommendation  string  `json:"recommendation"`
+				PatchedVersions string  `json:"patchedVersions"`
+				References      any     `json:"references"`
 			} `json:"vulnerability"`
 			Analysis struct {
 				State         string `json:"state"`
@@ -1451,6 +2159,10 @@ func SyncDTrackFindings(cfg Config, oscrat *OscratClient) (projectsCount, findin
 			if f.Attribution.AttributedOn > 0 {
 				det = time.UnixMilli(f.Attribution.AttributedOn).UTC()
 			}
+			vendor := strings.TrimSpace(f.Component.Publisher)
+			if vendor == "" {
+				vendor = strings.TrimSpace(f.Component.Group)
+			}
 			ev := &StoredEvent{
 				EventID:           "sync-" + proj.UUID + "-" + vid,
 				CVE:               vid,
@@ -1459,6 +2171,10 @@ func SyncDTrackFindings(cfg Config, oscrat *OscratClient) (projectsCount, findin
 				Version:           strings.Trim(sanitizeVerRe.ReplaceAllString(proj.Version, "-"), "-"),
 				KEV:               f.Vulnerability.KEV || f.Vulnerability.IsKEV,
 				ActivelyExploited: f.Vulnerability.ActivelyExploit,
+				Recommendation:    strings.TrimSpace(f.Vulnerability.Recommendation),
+				PatchedVersion:    strings.TrimSpace(f.Vulnerability.PatchedVersions),
+				AffectedVendor:    vendor,
+				References:        extractReferenceURLs(f.Vulnerability.References, vid),
 				ExistingVEXStatus: f.Analysis.State,
 				VEXJustification:  f.Analysis.Justification,
 				VEXDetails:        f.Analysis.Details,
@@ -1472,6 +2188,14 @@ func SyncDTrackFindings(cfg Config, oscrat *OscratClient) (projectsCount, findin
 			}
 			if cvss > 0 && cvss <= 10 {
 				ev.CVSS = &cvss
+			}
+			if f.Vulnerability.EPSSScore > 0 && f.Vulnerability.EPSSScore <= 1 {
+				epss := f.Vulnerability.EPSSScore
+				ev.EPSS = &epss
+			}
+			if f.Vulnerability.EPSSPercentile > 0 && f.Vulnerability.EPSSPercentile <= 1 {
+				pct := f.Vulnerability.EPSSPercentile
+				ev.EPSSPercentile = &pct
 			}
 			if ev.KEV || ev.ActivelyExploited {
 				ev.EarlyWarning24h = det.Add(24 * time.Hour).Format(time.RFC3339)

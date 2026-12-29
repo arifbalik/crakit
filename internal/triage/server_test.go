@@ -1576,3 +1576,43 @@ func TestOscratSecureCookiesOverHTTPAndAcronymMatch(t *testing.T) {
 		t.Fatal("expected cookie expired with MaxAge < 0 not to be sent on subsequent requests")
 	}
 }
+
+func TestReleaseRejectsDotSlugs(t *testing.T) {
+	cfg := Config{
+		StateDir:      t.TempDir(),
+		WebhookSecret: []byte("test-secret"),
+		IngestToken:   "tok-123",
+	}
+	store, err := NewStore(cfg.StateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := NewHandler(cfg, store)
+
+	for _, tc := range []struct {
+		product string
+		version string
+	}{
+		{".", "1.0.0"},
+		{"..", "1.0.0"},
+		{"demo-gw", "."},
+		{"demo-gw", ".."},
+	} {
+		var body bytes.Buffer
+		mw := multipart.NewWriter(&body)
+		_ = mw.WriteField("product", tc.product)
+		_ = mw.WriteField("version", tc.version)
+		fw, _ := mw.CreateFormFile("sbom", "bom.cdx.json")
+		_, _ = fw.Write([]byte(`{"bomFormat":"CycloneDX","specVersion":"1.5"}`))
+		_ = mw.Close()
+
+		req := httptest.NewRequest(http.MethodPost, "/v1/release", &body)
+		req.Header.Set("Authorization", "Bearer tok-123")
+		req.Header.Set("Content-Type", mw.FormDataContentType())
+		rr := httptest.NewRecorder()
+		h.ServeHTTP(rr, req)
+		if rr.Code != http.StatusBadRequest {
+			t.Fatalf("product=%q version=%q: expected 400, got %d (%s)", tc.product, tc.version, rr.Code, rr.Body.String())
+		}
+	}
+}

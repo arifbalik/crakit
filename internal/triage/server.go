@@ -1748,7 +1748,7 @@ func newHandlerWithClient(cfg Config, store *Store, oscrat *OscratClient) http.H
 		if vendor == "" {
 			vendor = "crakit / " + product
 		}
-		if product == "" || !productRe.MatchString(product) {
+		if product == "" || product == "." || product == ".." || !productRe.MatchString(product) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid or missing product"})
 			return
 		}
@@ -1756,7 +1756,7 @@ func newHandlerWithClient(cfg Config, store *Store, oscrat *OscratClient) http.H
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 			return
 		}
-		if version == "" || !versionRe.MatchString(version) {
+		if version == "" || version == "." || version == ".." || !versionRe.MatchString(version) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid or missing version"})
 			return
 		}

@@ -70,16 +70,24 @@ test.describe('Product onboarding and CI release ingest', () => {
   test('ingests SBOM and 2 MiB firmware via POST /v1/release into DT v5, SeaweedFS, and OSCRAT', async () => {
     const ingestToken = readSecretFile(INGEST_TOKEN_FILE, 'INGEST_TOKEN_FILE');
     const dtKey = readSecretFile(DTRACK_API_KEY_FILE, 'DTRACK_API_KEY_FILE');
+    const demoCommitSha = '1111111122222222333333334444444455555555';
 
     const sbomObj = {
       bomFormat: 'CycloneDX',
       specVersion: '1.5',
       version: 1,
       metadata: {
+        timestamp: '2026-06-01T12:00:00Z',
+        tools: {
+          components: [{ type: 'application', author: 'Anchore', name: 'syft', version: '1.19.0' }],
+        },
         component: {
           type: 'firmware',
           name: 'demo-gw',
           version: '1.0.0',
+          description: 'Demo edge gateway firmware image',
+          supplier: { name: 'Demo Embedded Labs' },
+          licenses: [{ license: { id: 'Apache-2.0' } }],
         },
       },
       components: [
@@ -98,7 +106,18 @@ test.describe('Product onboarding and CI release ingest', () => {
     const fwSha = sha256Hex(fwBuf);
 
     const mp = buildMultipartBody(
-      { product: 'demo-gw', version: '1.0.0' },
+      {
+        product: 'demo-gw',
+        version: '1.0.0',
+        repository_url: 'https://github.com/acme/demo-gw',
+        git_ref: 'v1.0.0',
+        git_ref_type: 'tag',
+        commit_sha: demoCommitSha,
+        ci_workflow: 'Release Firmware',
+        ci_run_id: '4242',
+        ci_run_url: 'https://github.com/acme/demo-gw/actions/runs/4242',
+        support_end_date: '2031-06-01',
+      },
       [
         { field: 'sbom', filename: 'demo-gw.cdx.json', contentType: 'application/json', data: sbomBuf },
         { field: 'firmware', filename: 'demo-gw-1.0.0.raucb', contentType: 'application/octet-stream', data: fwBuf },
@@ -124,6 +143,8 @@ test.describe('Product onboarding and CI release ingest', () => {
     expect(['http_200', 'http_201']).toContain(body?.results?.seaweedfs?.['demo-gw.cdx.json']);
     expect(['http_200', 'http_201']).toContain(body?.results?.seaweedfs?.['demo-gw-1.0.0.raucb']);
     expect(body?.results?.oscrat).toBe('synced');
+    expect(['created', 'exists']).toContain(body?.results?.oscrat_sbom_report);
+    expect(['created', 'updated']).toContain(body?.results?.oscrat_repository);
 
     // Poll Dependency-Track v5 until demo-gw@1.0.0 is visible.
     await pollUntil(
@@ -139,7 +160,7 @@ test.describe('Product onboarding and CI release ingest', () => {
       { timeoutMs: 45_000, intervalMs: 2_000, label: 'DT v5 demo-gw@1.0.0 project' },
     );
 
-    // Verify OSCRAT version 1.0.0 received SBOM attachment, release evidence manifest, and Annex VII doc.
+    // Verify OSCRAT product/version metadata, SbomReport, OscratRepository, attachments, and Annex VII doc.
     const oscrat = await oscratApiLogin();
     const prodsResp = await oscrat.request('GET', `/api/teams/${OSCRAT_TEAM_SLUG}/products`, {
       headers: { Accept: 'application/json' },
@@ -149,6 +170,10 @@ test.describe('Product onboarding and CI release ingest', () => {
       (p) => p.name === 'Demo Gateway' || p.name === 'demo-gw',
     );
     expect(demoProd?.id, `Missing Demo Gateway product in OSCRAT: ${prodsResp.body}`).toBeTruthy();
+    expect(demoProd.type).toBe('CONNECTED_DEVICE');
+    expect(demoProd.description || '').toContain('Demo edge gateway firmware image');
+    expect(demoProd.description || '').toContain('https://github.com/acme/demo-gw');
+    expect(demoProd.description || '').toContain('SBOM: 1 components');
 
     const versResp = await oscrat.request(
       'GET',
@@ -158,6 +183,53 @@ test.describe('Product onboarding and CI release ingest', () => {
     expect(versResp.status).toBe(200);
     const demoVer = (versResp.json()?.data || []).find((v) => v.version === '1.0.0');
     expect(demoVer?.id, `Missing version 1.0.0 in OSCRAT: ${versResp.body}`).toBeTruthy();
+    expect(String(demoVer.releaseDate || '')).toContain('2026-06-01');
+    expect(String(demoVer.supportEndDate || '')).toContain('2031-06-01');
+
+    const repoResp = await oscrat.request(
+      'GET',
+      `/api/teams/${OSCRAT_TEAM_SLUG}/products/${demoProd.id}/versions/${demoVer.id}/repositories`,
+      { headers: { Accept: 'application/json' } },
+    );
+    expect(repoResp.status).toBe(200);
+    const demoRepo = repoResp.json()?.data;
+    expect(demoRepo?.id, `Missing OscratRepository in ${repoResp.body}`).toBeTruthy();
+    expect(demoRepo.provider).toBe('GITHUB');
+    expect(demoRepo.user).toBe('acme');
+    expect(demoRepo.name).toBe('demo-gw');
+    expect(demoRepo.repositoryUrl).toBe('https://github.com/acme/demo-gw');
+    expect(demoRepo.targetTag).toBe('v1.0.0');
+    expect(demoRepo.targetCommit).toBe(demoCommitSha);
+
+    const sbomReportsResp = await oscrat.request(
+      'GET',
+      `/api/teams/${OSCRAT_TEAM_SLUG}/products/${demoProd.id}/versions/${demoVer.id}/sbom-reports`,
+      { headers: { Accept: 'application/json' } },
+    );
+    expect(sbomReportsResp.status).toBe(200);
+    const sbomReports = sbomReportsResp.json()?.data || [];
+    expect(sbomReports.length, `Expected SbomReport row in ${sbomReportsResp.body}`).toBeGreaterThanOrEqual(1);
+    if (hasProfile('oscrat-worker')) {
+      const doneReport = await pollUntil(
+        async () => {
+          const r = await oscrat.request(
+            'GET',
+            `/api/teams/${OSCRAT_TEAM_SLUG}/products/${demoProd.id}/versions/${demoVer.id}/sbom-reports`,
+            { headers: { Accept: 'application/json' } },
+          );
+          if (r.status !== 200) return null;
+          const items = r.json()?.data || [];
+          const completed = items.find((item) => (item.status || item?.job?.status) === 'COMPLETED');
+          const failed = items.find((item) => (item.status || item?.job?.status) === 'FAILED');
+          if (failed) {
+            throw new Error(`OSCRAT SbomReport import FAILED: ${JSON.stringify(failed)}`);
+          }
+          return completed || null;
+        },
+        { timeoutMs: 120_000, intervalMs: 3_000, label: 'OSCRAT SbomReport COMPLETED for demo-gw@1.0.0' },
+      );
+      expect(doneReport?.sbomData?.overview?.totalComponents || 0).toBeGreaterThanOrEqual(1);
+    }
 
     const attsResp = await oscrat.request(
       'GET',
@@ -192,6 +264,8 @@ test.describe('Product onboarding and CI release ingest', () => {
     expect(docContent).toContain('# Release Evidence: demo-gw 1.0.0');
     expect(docContent).toContain(sbomSha);
     expect(docContent).toContain(fwSha);
+    expect(docContent).toContain('https://github.com/acme/demo-gw');
+    expect(docContent).toContain('Demo Embedded Labs');
 
     // When running host-local, verify SeaweedFS S3 SigV4 readback & SHA-256 inside archive_internal.
     if (HAS_CRAKIT_DIR) {
@@ -302,7 +376,14 @@ test.describe('Product onboarding and CI release ingest', () => {
     const sigSha = sha256Hex(sigBuf);
 
     const mp = buildMultipartBody(
-      { product: 'spdx-auto-gw', version: '2.1.0' },
+      {
+        product: 'spdx-auto-gw',
+        version: '2.1.0',
+        hawkbit_type: 'app',
+        repository_url: 'https://github.com/acme/spdx-auto-gw',
+        git_ref: 'main',
+        git_ref_type: 'branch',
+      },
       [
         { field: 'sbom', filename: 'spdx-auto-gw.spdx', contentType: 'text/plain', data: spdxBuf },
         { field: 'firmware', filename: 'spdx-auto-gw-2.1.0.bin', contentType: 'application/octet-stream', data: fwBuf },
@@ -444,7 +525,7 @@ test.describe('Product onboarding and CI release ingest', () => {
       });
     }
 
-    // Verify OSCRAT auto-created the unregistered spdx-auto-gw product, version 2.1.0, attachments, and doc.
+    // Verify OSCRAT auto-created the unregistered spdx-auto-gw product, version 2.1.0, SbomReport, repo, attachments, and doc.
     const oscrat = await oscratApiLogin();
     const prodsResp = await oscrat.request('GET', `/api/teams/${OSCRAT_TEAM_SLUG}/products`, {
       headers: { Accept: 'application/json' },
@@ -452,6 +533,7 @@ test.describe('Product onboarding and CI release ingest', () => {
     expect(prodsResp.status).toBe(200);
     const autoProd = (prodsResp.json()?.data || []).find((p) => p.name === 'spdx-auto-gw');
     expect(autoProd?.id, `Missing auto-created spdx-auto-gw product in OSCRAT: ${prodsResp.body}`).toBeTruthy();
+    expect(autoProd.type).toBe('CONNECTED_DEVICE');
 
     const versResp = await oscrat.request(
       'GET',
@@ -461,6 +543,23 @@ test.describe('Product onboarding and CI release ingest', () => {
     expect(versResp.status).toBe(200);
     const autoVer = (versResp.json()?.data || []).find((v) => v.version === '2.1.0');
     expect(autoVer?.id, `Missing auto-created version 2.1.0 in OSCRAT: ${versResp.body}`).toBeTruthy();
+
+    const spdxSbomReportsResp = await oscrat.request(
+      'GET',
+      `/api/teams/${OSCRAT_TEAM_SLUG}/products/${autoProd.id}/versions/${autoVer.id}/sbom-reports`,
+      { headers: { Accept: 'application/json' } },
+    );
+    expect(spdxSbomReportsResp.status).toBe(200);
+    expect((spdxSbomReportsResp.json()?.data || []).length).toBeGreaterThanOrEqual(1);
+
+    const spdxRepoResp = await oscrat.request(
+      'GET',
+      `/api/teams/${OSCRAT_TEAM_SLUG}/products/${autoProd.id}/versions/${autoVer.id}/repositories`,
+      { headers: { Accept: 'application/json' } },
+    );
+    expect(spdxRepoResp.status).toBe(200);
+    expect(spdxRepoResp.json()?.data?.repositoryUrl).toBe('https://github.com/acme/spdx-auto-gw');
+    expect(spdxRepoResp.json()?.data?.targetBranch).toBe('main');
 
     const attsResp = await oscrat.request(
       'GET',
@@ -534,6 +633,54 @@ test.describe('Product onboarding and CI release ingest', () => {
         waitUntil: 'networkidle',
       });
       await expect(oscratPage.getByText(/Demo Gateway|demo-gw/i).first()).toBeVisible({ timeout: 25_000 });
+
+      // Navigate into Demo Gateway 1.0.0 and verify auto-populated SBOM and Repository tabs in OSCRAT UI.
+      const oscrat = await oscratApiLogin();
+      const prodsResp = await oscrat.request('GET', `/api/teams/${OSCRAT_TEAM_SLUG}/products`, {
+        headers: { Accept: 'application/json' },
+      });
+      const demoProd = (prodsResp.json()?.data || []).find(
+        (p) => p.name === 'Demo Gateway' || p.name === 'demo-gw',
+      );
+      expect(demoProd?.id).toBeTruthy();
+      const versResp = await oscrat.request(
+        'GET',
+        `/api/teams/${OSCRAT_TEAM_SLUG}/products/${demoProd.id}/versions`,
+        { headers: { Accept: 'application/json' } },
+      );
+      const demoVer = (versResp.json()?.data || []).find((v) => v.version === '1.0.0');
+      expect(demoVer?.id).toBeTruthy();
+
+      await oscratPage.goto(
+        serviceUrl('oscrat', `/organization/${OSCRAT_TEAM_SLUG}/products/${demoProd.id}/versions/${demoVer.id}`),
+        { waitUntil: 'networkidle' },
+      );
+
+      // SBOM tab should show an imported SBOM report row (not empty).
+      const sbomTab = oscratPage
+        .getByRole('tab', { name: /sbom/i })
+        .or(oscratPage.getByRole('button', { name: /sbom/i }))
+        .first();
+      await expect(sbomTab).toBeVisible({ timeout: 20_000 });
+      await sbomTab.click();
+      const sbomPanel = oscratPage.getByRole('tabpanel', { name: /sbom/i });
+      await expect(sbomPanel.getByText(/File Import/i).first()).toBeVisible({ timeout: 25_000 });
+      await expect(sbomPanel.getByText(/Completed|Pending|In Progress/i).first()).toBeVisible({ timeout: 25_000 });
+
+      // Repository tab should display the auto-populated GitHub repository, tag, and commit SHA.
+      const repoTab = oscratPage
+        .getByRole('tab', { name: /repository/i })
+        .or(oscratPage.getByRole('button', { name: /repository/i }))
+        .first();
+      await expect(repoTab).toBeVisible({ timeout: 20_000 });
+      await repoTab.click();
+      const repoPanel = oscratPage.getByRole('tabpanel', { name: /repository/i });
+      await expect(repoPanel.getByText('https://github.com/acme/demo-gw').first()).toBeVisible({ timeout: 25_000 });
+      await expect(repoPanel.getByText('v1.0.0').first()).toBeVisible({ timeout: 15_000 });
+      await expect(repoPanel.getByText('1111111122222222333333334444444455555555').first()).toBeVisible({
+        timeout: 15_000,
+      });
+
       oscratWatcher.assertClean();
     } finally {
       await oscratCtx.close();

@@ -26,7 +26,7 @@ npx playwright install chromium
 | --- | --- | --- |
 | `CRA_DOMAIN` | `cra.local` | Base domain served by Traefik |
 | `CRA_HOST_IP` | empty | Optional appliance IP passed via Chromium `--host-resolver-rules` and Node DNS lookup |
-| `CRA_PROFILES` | `sso,observability` | Comma-separated active profiles (`sso`, `observability`, `ota`, `gitea`, `gitlab`, `oscrat-worker`, `vpn`, `backup`) |
+| `CRA_PROFILES` | `sso,observability` | Comma-separated active profiles (`sso`, `observability`, `ota`, `gitea`, `gitlab`, `oscrat-worker`, `vpn`, `signing`, `backup`) |
 | `CRA_CA_CERT` | `${CRAKIT_DIR}/secrets/tls/ca.crt` if present | PEM CA certificate trusted by Node HTTPS clients and an isolated Chromium NSS DB |
 | `CRA_INSECURE_TLS` | `0` | Set to `1` only to bypass TLS verification during debugging; strict TLS is enforced by default |
 | `CRA_CHROMIUM_BIN` | empty | Optional path to a system Chromium binary instead of the Playwright-managed build |
@@ -116,6 +116,9 @@ Optional profile projects (`--project=profile-<name>`):
   `oscrat-jobrunner`.
 - `tests/profile-vpn.spec.mjs`: Headscale `/health`, CLI, authenticated `/api/v1/user`, and blocked edge
   `/metrics`.
+- `tests/profile-signing.spec.mjs`: OpenBao Transit KMS init/unseal, least-privilege `crakit-signer` and
+  `crakit-key-admin` policies, `POST /v1/sign` (stream upload and SHA-256 digest) + `GET /v1/sign/keys/<key>`
+  Ed25519 verification, `crakit sign` rotation/config lifecycle, and unauthenticated `401` checks.
 - `tests/profile-backup.spec.mjs`: `host/backup.sh` off-box guard, encrypted backup, quiesced service
   restart, and Restic restore drill with SHA-256 and `pg_restore` verification.
 

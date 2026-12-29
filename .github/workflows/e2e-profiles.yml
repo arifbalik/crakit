@@ -1,6 +1,36 @@
 name: e2e-profiles
 
 on:
+  pull_request:
+    branches: [main]
+    paths:
+      - docker-compose.yml
+      - Dockerfile
+      - go.mod
+      - cmd/**
+      - internal/cli/sign*.go
+      - internal/cli/init.go
+      - internal/cli/render.go
+      - internal/cli/backup*.go
+      - internal/triage/signing*.go
+      - internal/triage/server*.go
+      - config/traefik/**
+      - config/authelia/**
+      - config/openbao/**
+      - config/headscale/**
+      - host/backup.sh
+      - host/with-secrets.sh
+      - tests/e2e/package*.json
+      - tests/e2e/playwright.config.mjs
+      - tests/e2e/tests/helpers.mjs
+      - tests/e2e/tests/01-authelia-sso.spec.mjs
+      - tests/e2e/tests/profile-ota.spec.mjs
+      - tests/e2e/tests/profile-gitea.spec.mjs
+      - tests/e2e/tests/profile-signing.spec.mjs
+      - tests/e2e/tests/profile-oscrat-worker.spec.mjs
+      - tests/e2e/tests/profile-vpn.spec.mjs
+      - tests/e2e/tests/profile-backup.spec.mjs
+      - .github/workflows/e2e-profiles.yml
   workflow_dispatch:
     inputs:
       profile:
@@ -13,6 +43,7 @@ on:
           - gitea
           - gitlab
           - sso
+          - signing
           - oscrat-worker
           - observability
           - vpn
@@ -40,10 +71,95 @@ permissions:
 
 jobs:
   # =========================================================================
-  # 1. ota — Eclipse hawkBit Management API, DDI polling, and UI
+  # 0. changes — Path-based profile selector for pull_request runs
+  #    (gitlab remains manual/scheduled-only due to heavy memory/runtime)
+  # =========================================================================
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      ota: ${{ steps.filter.outputs.ota }}
+      gitea: ${{ steps.filter.outputs.gitea }}
+      signing: ${{ steps.filter.outputs.signing }}
+      oscrat_worker: ${{ steps.filter.outputs.oscrat_worker }}
+      vpn: ${{ steps.filter.outputs.vpn }}
+      backup: ${{ steps.filter.outputs.backup }}
+    steps:
+      - name: Checkout repository for PR path diff
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Determine affected non-GitLab profiles
+        id: filter
+        run: |
+          set -euo pipefail
+          ota=false
+          gitea=false
+          signing=false
+          oscrat_worker=false
+          vpn=false
+          backup=false
+
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            base_sha="${{ github.event.pull_request.base.sha }}"
+            head_sha="${{ github.event.pull_request.head.sha }}"
+            while IFS= read -r f; do
+              [ -n "$f" ] || continue
+              case "$f" in
+                docker-compose.yml|config/traefik/*|tests/e2e/package*.json|tests/e2e/playwright.config.mjs|tests/e2e/tests/helpers.mjs|.github/workflows/e2e-profiles.yml)
+                  ota=true; gitea=true; signing=true; oscrat_worker=true; vpn=true; backup=true
+                  ;;
+                internal/cli/init.go)
+                  ota=true; gitea=true; signing=true; oscrat_worker=true; backup=true
+                  ;;
+                internal/cli/render.go)
+                  ota=true; gitea=true; vpn=true
+                  ;;
+                config/authelia/*|tests/e2e/tests/01-authelia-sso.spec.mjs)
+                  ota=true; gitea=true
+                  ;;
+                tests/e2e/tests/profile-ota.spec.mjs)
+                  ota=true
+                  ;;
+                tests/e2e/tests/profile-gitea.spec.mjs)
+                  gitea=true
+                  ;;
+                Dockerfile|go.mod|cmd/*|internal/cli/sign*.go|internal/triage/signing*.go|internal/triage/server*.go|config/openbao/*|tests/e2e/tests/profile-signing.spec.mjs)
+                  signing=true
+                  ;;
+                host/with-secrets.sh|tests/e2e/tests/profile-oscrat-worker.spec.mjs)
+                  oscrat_worker=true
+                  ;;
+                config/headscale/*|tests/e2e/tests/profile-vpn.spec.mjs)
+                  vpn=true
+                  ;;
+                host/backup.sh|internal/cli/backup*.go|tests/e2e/tests/profile-backup.spec.mjs)
+                  backup=true
+                  ;;
+              esac
+            done < <(git diff --name-only "$base_sha" "$head_sha")
+          fi
+
+          {
+            echo "ota=${ota}"
+            echo "gitea=${gitea}"
+            echo "signing=${signing}"
+            echo "oscrat_worker=${oscrat_worker}"
+            echo "vpn=${vpn}"
+            echo "backup=${backup}"
+          } >> "$GITHUB_OUTPUT"
+
+  # =========================================================================
+  # 1. ota — Eclipse hawkBit Management API, DDI polling, and OIDC UI
   # =========================================================================
   ota:
-    if: github.event_name == 'schedule' || inputs.profile == 'all' || inputs.profile == 'ota'
+    needs: changes
+    if: >-
+      github.event_name == 'schedule' ||
+      (github.event_name == 'workflow_dispatch' && (inputs.profile == 'all' || inputs.profile == 'ota')) ||
+      (github.event_name == 'pull_request' && needs.changes.outputs.ota == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -64,14 +180,14 @@ jobs:
           cache: npm
           cache-dependency-path: tests/e2e/package-lock.json
 
-      - name: Build crakit, configure TLS, and start ota profile
+      - name: Build crakit, configure TLS/SSO, and start ota profile
         run: |
           set -euo pipefail
           CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o "$RUNNER_TEMP/crakit" ./cmd/crakit
           sudo install -m 0755 "$RUNNER_TEMP/crakit" /usr/local/bin/crakit
           rm -f "$RUNNER_TEMP/crakit"
 
-          echo "127.0.0.1 ota.${CRA_DOMAIN} ota-ui.${CRA_DOMAIN} ota-ddi.${CRA_DOMAIN}" \
+          echo "127.0.0.1 ${CRA_DOMAIN} auth.${CRA_DOMAIN} ota.${CRA_DOMAIN} ota-ui.${CRA_DOMAIN} ota-ddi.${CRA_DOMAIN}" \
             | sudo tee -a /etc/hosts >/dev/null
           cat > docker-compose.override.yml <<'YAML'
           services:
@@ -82,12 +198,42 @@ jobs:
           YAML
 
           crakit init
-          for f in secrets/hawkbit-db.pass secrets/step-ca-init-password; do
+          sed -i 's/^SSO_ENABLED=.*/SSO_ENABLED=true/' .env
+          echo "COMPOSE_PROFILES=local-ca,sso,ota" >> .env
+          crakit render
+
+          for f in \
+            secrets/sso-admin.pass \
+            secrets/authelia-jwt.secret \
+            secrets/authelia-session.secret \
+            secrets/authelia-storage.key \
+            secrets/authelia-oidc-hmac.secret \
+            secrets/hawkbit-db.pass \
+            secrets/step-ca-init-password; do
             [ -s "$f" ] && printf '::add-mask::%s\n' "$(tr -d '\r\n' < "$f")"
           done
           while IFS='=' read -r k v; do
             case "$k" in *password*) [ -n "$v" ] && printf '::add-mask::%s\n' "$v" ;; esac
           done < secrets/hawkbit.properties
+
+          authelia_img=$(awk -F= '/^AUTHELIA_IMAGE=/{print $2}' .env)
+          argon_hash=$(docker run --rm \
+            -v "$(pwd)/secrets/sso-admin.pass:/run/pw:ro" \
+            "$authelia_img" \
+            sh -eu -c 'authelia crypto hash generate argon2 --password "$(tr -d "\r\n" < /run/pw)"' \
+            | awk '/^Digest:/{print $2} /^\$argon2/{print $1}' | head -n1)
+          test -n "$argon_hash"
+
+          cat > secrets/authelia-users.yml.tmp <<EOF
+          users:
+            admin:
+              displayname: "CRA Admin"
+              email: "admin@${CRA_DOMAIN}"
+              groups: ["admins", "ROLE_TENANT_ADMIN"]
+              password: "${argon_hash}"
+          EOF
+          chmod 0444 secrets/authelia-users.yml.tmp
+          mv -f secrets/authelia-users.yml.tmp secrets/authelia-users.yml
 
           docker compose --profile local-ca up -d step-ca
           crakit bootstrap-tls
@@ -97,14 +243,19 @@ jobs:
             sudo apt-get update -qq && sudo apt-get install -y -qq libnss3-tools
           fi
 
-          docker compose --profile local-ca --profile ota up -d traefik hawkbit-db hawkbit hawkbit-ui
+          docker compose --profile local-ca --profile sso --profile ota up -d traefik authelia hawkbit-db hawkbit hawkbit-ui
+          for i in $(seq 1 60); do
+            curl -sfS --cacert ./secrets/tls/ca.crt "https://auth.${CRA_DOMAIN}/api/health" >/dev/null 2>&1 && break
+            [ "$i" -eq 60 ] && { echo "ERROR: Authelia not ready" >&2; exit 1; }
+            sleep 2
+          done
 
       - name: Run Playwright OTA profile spec
         run: |
           set -euo pipefail
           export CRAKIT_DIR="$(pwd)"
           export CRA_CA_CERT="$(pwd)/secrets/tls/ca.crt"
-          export CRA_PROFILES="ota"
+          export CRA_PROFILES="sso,ota"
           cd tests/e2e
           npm ci
           npx playwright install --with-deps chromium
@@ -113,9 +264,9 @@ jobs:
       - name: Collect diagnostics on failure
         if: failure() && steps.checkout.outcome == 'success'
         run: |
-          docker compose --profile local-ca --profile ota ps -a || true
-          docker compose --profile local-ca --profile ota logs --no-color --tail=200 hawkbit || true
-          docker compose --profile local-ca --profile ota logs --no-color --tail=80 hawkbit-ui hawkbit-db traefik step-ca || true
+          docker compose --profile local-ca --profile sso --profile ota ps -a || true
+          docker compose --profile local-ca --profile sso --profile ota logs --no-color --tail=200 hawkbit || true
+          docker compose --profile local-ca --profile sso --profile ota logs --no-color --tail=80 hawkbit-ui hawkbit-db authelia traefik step-ca || true
 
       - name: Upload Playwright failure artifacts
         if: failure() && steps.checkout.outcome == 'success'
@@ -131,13 +282,17 @@ jobs:
       - name: Tear down compose stack
         if: always() && steps.checkout.outcome == 'success'
         run: |
-          docker compose --profile local-ca --profile ota down -v --remove-orphans || true
+          docker compose --profile local-ca --profile sso --profile ota down -v --remove-orphans || true
 
   # =========================================================================
   # 2. gitea — Gitea + Woodpecker server (woodpecker-agent stays off-host)
   # =========================================================================
   gitea:
-    if: github.event_name == 'schedule' || inputs.profile == 'all' || inputs.profile == 'gitea'
+    needs: changes
+    if: >-
+      github.event_name == 'schedule' ||
+      (github.event_name == 'workflow_dispatch' && (inputs.profile == 'all' || inputs.profile == 'gitea')) ||
+      (github.event_name == 'pull_request' && needs.changes.outputs.gitea == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
@@ -227,9 +382,12 @@ jobs:
 
   # =========================================================================
   # 3. gitlab — Isolated heavy-memory linux/amd64 GitLab CE + Runner job
+  #    Manual/scheduled-only (excluded from pull_request runs)
   # =========================================================================
   gitlab:
-    if: github.event_name == 'schedule' || inputs.profile == 'all' || inputs.profile == 'gitlab'
+    if: >-
+      github.event_name == 'schedule' ||
+      (github.event_name == 'workflow_dispatch' && (inputs.profile == 'all' || inputs.profile == 'gitlab'))
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
@@ -330,7 +488,9 @@ jobs:
   # 4. sso — Authelia ForwardAuth and Dependency-Track v5 OIDC integration
   # =========================================================================
   sso:
-    if: github.event_name == 'schedule' || inputs.profile == 'all' || inputs.profile == 'sso'
+    if: >-
+      github.event_name == 'schedule' ||
+      (github.event_name == 'workflow_dispatch' && (inputs.profile == 'all' || inputs.profile == 'sso'))
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -411,7 +571,7 @@ jobs:
             admin:
               displayname: "CRA Admin"
               email: "admin@${CRA_DOMAIN}"
-              groups: ["admins"]
+              groups: ["admins", "ROLE_TENANT_ADMIN"]
               password: "${argon_hash}"
           EOF
           chmod 0444 secrets/authelia-users.yml.tmp
@@ -509,7 +669,11 @@ jobs:
   # 5. oscrat-worker — oscrat-jobrunner scan jobs (syft, grype, oscap-report)
   # =========================================================================
   oscrat-worker:
-    if: github.event_name == 'schedule' || inputs.profile == 'all' || inputs.profile == 'oscrat-worker'
+    needs: changes
+    if: >-
+      github.event_name == 'schedule' ||
+      (github.event_name == 'workflow_dispatch' && (inputs.profile == 'all' || inputs.profile == 'oscrat-worker')) ||
+      (github.event_name == 'pull_request' && needs.changes.outputs.oscrat_worker == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 25
     defaults:
@@ -679,7 +843,9 @@ jobs:
   # 6. observability — VictoriaMetrics and VictoriaLogs ingest and query
   # =========================================================================
   observability:
-    if: github.event_name == 'schedule' || inputs.profile == 'all' || inputs.profile == 'observability'
+    if: >-
+      github.event_name == 'schedule' ||
+      (github.event_name == 'workflow_dispatch' && (inputs.profile == 'all' || inputs.profile == 'observability'))
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -734,7 +900,11 @@ jobs:
   # 7. vpn — Headscale startup, CLI, and authenticated API health check
   # =========================================================================
   vpn:
-    if: github.event_name == 'schedule' || inputs.profile == 'all' || inputs.profile == 'vpn'
+    needs: changes
+    if: >-
+      github.event_name == 'schedule' ||
+      (github.event_name == 'workflow_dispatch' && (inputs.profile == 'all' || inputs.profile == 'vpn')) ||
+      (github.event_name == 'pull_request' && needs.changes.outputs.vpn == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -814,10 +984,104 @@ jobs:
           docker compose --profile local-ca --profile vpn down -v --remove-orphans || true
 
   # =========================================================================
-  # 8. backup — host/backup.sh against live stack + Restic restore drill
+  # 8. signing — OpenBao Transit KMS signing API, Ed25519 verify, and rotation
+  # =========================================================================
+  signing:
+    needs: changes
+    if: >-
+      github.event_name == 'schedule' ||
+      (github.event_name == 'workflow_dispatch' && (inputs.profile == 'all' || inputs.profile == 'signing')) ||
+      (github.event_name == 'pull_request' && needs.changes.outputs.signing == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout crakit
+        id: checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+          cache: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: tests/e2e/package-lock.json
+
+      - name: Build crakit, configure TLS, and start signing profile
+        run: |
+          set -euo pipefail
+          CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o "$RUNNER_TEMP/crakit" ./cmd/crakit
+          sudo install -m 0755 "$RUNNER_TEMP/crakit" /usr/local/bin/crakit
+          rm -f "$RUNNER_TEMP/crakit"
+          docker build -t crakit:local .
+
+          echo "127.0.0.1 sign.${CRA_DOMAIN}" | sudo tee -a /etc/hosts >/dev/null
+          cat > docker-compose.override.yml <<'YAML'
+          services:
+            traefik:
+              ports: !override
+                - "127.0.0.1:80:80"
+                - "127.0.0.1:443:443"
+          YAML
+
+          crakit init
+          for f in secrets/sign.token secrets/ingest.token secrets/triage-webhook.secret secrets/step-ca-init-password; do
+            [ -s "$f" ] && printf '::add-mask::%s\n' "$(tr -d '\r\n' < "$f")"
+          done
+
+          docker compose --profile local-ca up -d step-ca
+          crakit bootstrap-tls
+          sudo cp ./secrets/tls/ca.crt /usr/local/share/ca-certificates/crakit-local-ca.crt
+          sudo update-ca-certificates
+
+          docker compose --profile local-ca --profile signing up -d traefik openbao triage-bridge
+
+      - name: Run Playwright signing profile spec
+        run: |
+          set -euo pipefail
+          export CRAKIT_DIR="$(pwd)"
+          export CRA_CA_CERT="$(pwd)/secrets/tls/ca.crt"
+          export CRA_PROFILES="signing"
+          cd tests/e2e
+          npm ci
+          npx playwright test --project=profile-signing
+
+      - name: Collect diagnostics on failure
+        if: failure() && steps.checkout.outcome == 'success'
+        run: |
+          docker compose --profile local-ca --profile signing ps -a || true
+          docker compose --profile local-ca --profile signing logs --no-color --tail=80 || true
+
+      - name: Upload Playwright failure artifacts
+        if: failure() && steps.checkout.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-profile-signing-artifacts
+          path: |
+            tests/e2e/test-results/
+            tests/e2e/playwright-report/
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Tear down compose stack
+        if: always() && steps.checkout.outcome == 'success'
+        run: |
+          docker compose --profile local-ca --profile signing down -v --remove-orphans || true
+
+  # =========================================================================
+  # 9. backup — host/backup.sh against live stack + Restic restore drill
   # =========================================================================
   backup:
-    if: github.event_name == 'schedule' || inputs.profile == 'all' || inputs.profile == 'backup'
+    needs: changes
+    if: >-
+      github.event_name == 'schedule' ||
+      (github.event_name == 'workflow_dispatch' && (inputs.profile == 'all' || inputs.profile == 'backup')) ||
+      (github.event_name == 'pull_request' && needs.changes.outputs.backup == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:

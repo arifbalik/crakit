@@ -7,3 +7,6 @@ config/traefik/dynamic.yml
 config/headscale/config.yaml
 config/authelia/configuration.yml
 config/grafana/provisioning/dashboards/crakit-overview.json
+tests/e2e-ui/node_modules/
+test-results/
+playwright-report/

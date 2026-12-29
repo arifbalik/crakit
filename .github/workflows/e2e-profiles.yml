@@ -1054,14 +1054,14 @@ jobs:
                   time.sleep(3)
               sys.exit(f"Timed out waiting for {label} report {report_id}")
 
-          # 1. Bootstrap user, session, team, product, and version
+          # 1. Bootstrap user, session, team, product, and version (idempotent if crakit setup already bootstrapped)
           code, body = req_api("POST", "/api/auth/join", payload={
               "firstName": "CRA",
               "lastName": "Admin",
               "email": email,
               "password": password,
           })
-          if code != 201:
+          if code != 201 and not (code == 400 and "already exists" in body.lower()):
               sys.exit(f"Join failed: HTTP {code}: {body}")
 
           code, body = req_api("GET", "/api/auth/csrf")
@@ -1075,16 +1075,19 @@ jobs:
           if code != 200 or "error=" in body:
               sys.exit(f"Login failed: HTTP {code}: {body}")
 
-          code, body = req_api("POST", "/api/teams", payload={
-              "name": team_slug,
-              "type": "LIMITED_LIABILITY_COMPANY",
-              "size": "SMALL_ENTERPRISE",
-              "orgRole": "MANUFACTURER",
-              "postalAddress": "1 CRA Lab Way, Brussels",
-              "contactEmail": email,
-          })
-          if code != 200:
-              sys.exit(f"Create team failed: HTTP {code}: {body}")
+          code, body = req_api("GET", "/api/teams")
+          existing_teams = json.loads(body).get("data", []) if code == 200 else []
+          if not any(t.get("slug") == team_slug for t in existing_teams):
+              code, body = req_api("POST", "/api/teams", payload={
+                  "name": team_slug,
+                  "type": "LIMITED_LIABILITY_COMPANY",
+                  "size": "SMALL_ENTERPRISE",
+                  "orgRole": "MANUFACTURER",
+                  "postalAddress": "1 CRA Lab Way, Brussels",
+                  "contactEmail": email,
+              })
+              if code != 200:
+                  sys.exit(f"Create team failed: HTTP {code}: {body}")
 
           code, body = req_api("POST", f"/api/teams/{team_slug}/products", payload={
               "name": "Demo Gateway",

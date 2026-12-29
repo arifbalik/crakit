@@ -270,7 +270,7 @@ jobs:
             sleep 2
           done
 
-      - name: Bootstrap OSCRAT admin user and cra-lab team
+      - name: Verify OSCRAT auto-bootstrap (admin user and cra-lab team)
         env:
           OSCRAT_COOKIES: ${{ runner.temp }}/oscrat.cookies
         run: |
@@ -320,18 +320,7 @@ jobs:
                   body = e.read().decode("utf-8", errors="replace")
                   return e.code, body
 
-          # 1. Sign up initial user via verified POST /api/auth/join
-          code, body = req_json("POST", "/api/auth/join", payload={
-              "firstName": "CRA",
-              "lastName": "Admin",
-              "email": email,
-              "password": password,
-          })
-          if code != 201:
-              sys.exit(f"OSCRAT /api/auth/join failed: HTTP {code}: {body}")
-          print("OSCRAT user created:", email)
-
-          # 2. Authenticate via NextAuth credentials flow
+          # 1. Authenticate via NextAuth credentials flow (user auto-bootstrapped by crakit setup)
           code, body = req_json("GET", "/api/auth/csrf")
           csrf_token = json.loads(body).get("csrfToken", "") if code == 200 else ""
           if not csrf_token:
@@ -350,23 +339,16 @@ jobs:
           sess = json.loads(body) if code == 200 else {}
           if sess.get("user", {}).get("email") != email:
               sys.exit(f"OSCRAT session verification failed: HTTP {code}: {body}")
-          print("OSCRAT session verified for:", email)
+          print("OSCRAT session verified for auto-bootstrapped admin:", email)
 
-          # 3. Create team cra-lab via verified POST /api/teams
-          code, body = req_json("POST", "/api/teams", payload={
-              "name": team_slug,
-              "type": "LIMITED_LIABILITY_COMPANY",
-              "size": "SMALL_ENTERPRISE",
-              "orgRole": "MANUFACTURER",
-              "postalAddress": "1 CRA Lab Way, Brussels",
-              "contactEmail": email,
-          })
+          # 2. Verify team cra-lab was auto-bootstrapped by crakit setup
+          code, body = req_json("GET", "/api/teams")
           if code != 200:
-              sys.exit(f"OSCRAT POST /api/teams failed: HTTP {code}: {body}")
-          team_data = json.loads(body).get("data", {})
-          if team_data.get("slug") != team_slug:
-              sys.exit(f"Unexpected team slug in response: {body}")
-          print("OSCRAT team created:", team_data.get("slug"))
+              sys.exit(f"OSCRAT GET /api/teams failed: HTTP {code}: {body}")
+          teams = json.loads(body).get("data", [])
+          if not any(t.get("slug") == team_slug for t in teams):
+              sys.exit(f"Expected auto-bootstrapped team {team_slug!r} in {body}")
+          print("OSCRAT auto-bootstrapped team verified:", team_slug)
 
           jar.save(ignore_discard=True, ignore_expires=True)
           os.chmod(cookie_file, 0o600)

@@ -3,6 +3,10 @@
 # + encrypted ./secrets, .env, and config/ backup via off-box Restic.
 # Refuses to run if RESTIC_REPOSITORY is unset or local/loopback unless --allow-local-dev is passed.
 #
+# Environment precedence: an empty KEY= in .env never clobbers a value already present in the
+# environment (for example RESTIC_REPOSITORY injected by crakit-backup.service via
+# /etc/crakit/backup.env). Non-empty .env values still win.
+#
 # CRA retention policy: keep >= 5 years of snapshots on APPEND-ONLY / Object-Lock storage,
 # store a client-held escrow copy of RESTIC_PASSWORD, and run a restore drill quarterly.
 set -euo pipefail
@@ -26,13 +30,14 @@ load_env_safe() {
     [[ "$key" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue
     if [[ "$val" =~ ^\"(.*)\"$ ]]; then val="${BASH_REMATCH[1]}"; fi
     if [[ "$val" =~ ^\'(.*)\'$ ]]; then val="${BASH_REMATCH[1]}"; fi
+    if [[ -z "$val" && -n "${!key:-}" ]]; then continue; fi
     export "${key}=${val}"
   done < "$file"
 }
 load_env_safe .env
 
 if [ -z "${RESTIC_REPOSITORY:-}" ]; then
-  echo "ERROR: RESTIC_REPOSITORY is unset. Set an off-box target (s3:..., sftp:..., or external mount) in .env." >&2
+  echo "ERROR: RESTIC_REPOSITORY is unset. Set an off-box target (s3:..., sftp:..., or external mount) in .env or /etc/crakit/backup.env." >&2
   exit 1
 fi
 

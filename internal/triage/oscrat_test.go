@@ -301,7 +301,12 @@ func newMockOscratServer(t *testing.T, st *mockOscratState) *httptest.Server {
 		case r.URL.Path == "/api/teams/cra-lab/data" && r.Method == http.MethodPost:
 			var body map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&body)
-			st.teamData[asString(body["dataKey"])] = body["payload"]
+			payloadStr, ok := body["payload"].(string)
+			if !ok || !json.Valid([]byte(payloadStr)) {
+				writeJSON(w, 400, map[string]string{"error": "Payload must be valid JSON string"})
+				return
+			}
+			st.teamData[asString(body["dataKey"])] = payloadStr
 			writeJSON(w, 201, map[string]any{"data": body})
 
 		default:

@@ -827,6 +827,23 @@ func setEnvKey(envFile, key, val string) {
 	_ = os.WriteFile(envFile, []byte(text), 0o600)
 }
 
+func writeAutheliaUsersFile(usersPath, domain, hash string) error {
+	content := fmt.Sprintf("users:\n  admin:\n    displayname: \"CRA Admin\"\n    email: \"admin@%s\"\n    groups: [\"admins\", \"ROLE_TENANT_ADMIN\"]\n    password: %q\n", domain, hash)
+	tmpPath := usersPath + ".tmp"
+	if err := os.WriteFile(tmpPath, []byte(content), 0o444); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmpPath, 0o444); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := os.Rename(tmpPath, usersPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return nil
+}
+
 func provisionAutheliaAdmin(root, domain string, env map[string]string, dryRun bool) {
 	usersPath := filepath.Join(root, "secrets", "authelia-users.yml")
 	cur, _ := os.ReadFile(usersPath)
@@ -848,7 +865,7 @@ func provisionAutheliaAdmin(root, domain string, env map[string]string, dryRun b
 	out, err := exec.Command(
 		"docker", "run", "--rm",
 		"-v", pwPath+":/run/pw:ro",
-		img, "sh", "-c", `authelia crypto hash generate argon2 --password "$(cat /run/pw)"`,
+		img, "sh", "-c", `authelia crypto hash generate argon2 --password "$(tr -d '\r\n' < /run/pw)"`,
 	).Output()
 	if err != nil {
 		fmt.Printf("WARN: could not hash Authelia admin password (%v); update secrets/authelia-users.yml manually.\n", err)
@@ -870,8 +887,10 @@ func provisionAutheliaAdmin(root, domain string, env map[string]string, dryRun b
 		fmt.Println("WARN: unexpected output from authelia crypto hash generate; update secrets/authelia-users.yml manually.")
 		return
 	}
-	content := fmt.Sprintf("users:\n  admin:\n    displayname: \"CRA Admin\"\n    email: \"admin@%s\"\n    groups: [\"admins\", \"ROLE_TENANT_ADMIN\"]\n    password: %q\n", domain, hash)
-	_ = os.WriteFile(usersPath, []byte(content), 0o444)
+	if err := writeAutheliaUsersFile(usersPath, domain, hash); err != nil {
+		fmt.Printf("WARN: could not write secrets/authelia-users.yml (%v); update it manually.\n", err)
+		return
+	}
 	fmt.Println("Provisioned Authelia admin user in secrets/authelia-users.yml (password in secrets/sso-admin.pass).")
 }
 

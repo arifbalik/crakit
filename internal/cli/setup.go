@@ -15,7 +15,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/http/cookiejar"
 	"net/url"
 	"os"
 	"os/exec"
@@ -26,6 +25,8 @@ import (
 	"syscall"
 	"text/tabwriter"
 	"time"
+
+	"github.com/arifbalik/crakit/internal/triage"
 )
 
 var (
@@ -631,7 +632,7 @@ func provisionDTrackWebhook(client *http.Client, apiURL, jwt, root string) {
 		LogSuccessfulPublish: false,
 		Scope:                "PORTFOLIO",
 		Level:                "INFORMATIONAL",
-		NotifyOn:             []string{"NEW_VULNERABILITY", "NEW_VULNERABLE_DEPENDENCY"},
+		NotifyOn:             []string{"NEW_VULNERABILITY", "NEW_VULNERABLE_DEPENDENCY", "PROJECT_AUDIT_CHANGE"},
 		PublisherConfig:      string(pubCfg),
 	})
 	ureq, _ := http.NewRequest(http.MethodPost, apiURL+"/api/v1/notification/rule", bytes.NewReader(updBody))
@@ -869,7 +870,7 @@ func provisionAutheliaAdmin(root, domain string, env map[string]string, dryRun b
 		fmt.Println("WARN: unexpected output from authelia crypto hash generate; update secrets/authelia-users.yml manually.")
 		return
 	}
-	content := fmt.Sprintf("users:\n  admin:\n    displayname: \"CRA Admin\"\n    email: \"admin@%s\"\n    groups: [\"admins\"]\n    password: %q\n", domain, hash)
+	content := fmt.Sprintf("users:\n  admin:\n    displayname: \"CRA Admin\"\n    email: \"admin@%s\"\n    groups: [\"admins\", \"ROLE_TENANT_ADMIN\"]\n    password: %q\n", domain, hash)
 	_ = os.WriteFile(usersPath, []byte(content), 0o444)
 	fmt.Println("Provisioned Authelia admin user in secrets/authelia-users.yml (password in secrets/sso-admin.pass).")
 }
@@ -919,11 +920,14 @@ func RunSetup(root string, args []string) error {
 	if _, err := os.Stat(envFile); err == nil && domain != env["CRA_DOMAIN"] {
 		if *dryRun {
 			fmt.Printf("[dry-run] set CRA_DOMAIN=%s in .env\n", domain)
+			if env["OSCRAT_AUTH_EMAIL"] == "" || env["OSCRAT_AUTH_EMAIL"] == "admin@cra.local" {
+				fmt.Printf("[dry-run] set OSCRAT_AUTH_EMAIL=admin@%s in .env\n", domain)
+			}
 		} else {
-			raw, _ := os.ReadFile(envFile)
-			re := regexp.MustCompile(`(?m)^CRA_DOMAIN=.*$`)
-			updated := re.ReplaceAllString(string(raw), "CRA_DOMAIN="+domain)
-			_ = os.WriteFile(envFile, []byte(updated), 0o600)
+			setEnvKey(envFile, "CRA_DOMAIN", domain)
+			if env["OSCRAT_AUTH_EMAIL"] == "" || env["OSCRAT_AUTH_EMAIL"] == "admin@cra.local" {
+				setEnvKey(envFile, "OSCRAT_AUTH_EMAIL", "admin@"+domain)
+			}
 		}
 	}
 
@@ -1075,11 +1079,13 @@ func RunSetup(root string, args []string) error {
 	}
 	if *dryRun {
 		fmt.Println("[dry-run] crakit render")
+		fmt.Println("[dry-run] crakit bootstrap-oscrat")
 		fmt.Println("[dry-run] crakit bootstrap-dtrack")
 	} else {
 		if err := RunRenderAll(root); err != nil {
 			return err
 		}
+		bootstrapOSCRATWithRetry(root, false)
 		for i := 0; i < 36; i++ {
 			err := RunBootstrapDTrack(root)
 			if err == nil {
@@ -1121,9 +1127,9 @@ func RunSetup(root string, args []string) error {
 		fmt.Printf("WARN: could not ensure SeaweedFS bucket (%v).\n", err)
 	}
 	if useSSO {
-		fmt.Printf("\nSetup complete. Sign in at https://auth.%s or https://sbom.%s.\n", domain, domain)
+		fmt.Printf("\nSetup complete. Sign in via Authelia SSO at https://auth.%s, https://oscrat.%s, or https://sbom.%s.\n", domain, domain, domain)
 	} else {
-		fmt.Printf("\nSetup complete. Open https://sbom.%s or run 'crakit doctor'.\n", domain)
+		fmt.Printf("\nSetup complete. Open https://oscrat.%s, https://sbom.%s, or run 'crakit doctor'.\n", domain, domain)
 	}
 	fmt.Println("Run 'sudo crakit logins' to view service URLs and generated passwords.")
 	return nil
@@ -1246,49 +1252,21 @@ func RunProductAdd(root string, args []string) error {
 		fmt.Println("SKIP: secrets/dtrack-metrics.key is empty; skipping Dependency-Track parent project creation.")
 	}
 
-	if pwBytes, err := os.ReadFile(filepath.Join(root, "secrets", "oscrat-admin.pass")); err == nil {
-		teamSlug := env["OSCRAT_TEAM_SLUG"]
-		if teamSlug == "" {
-			teamSlug = "cra-lab"
+	if oc, cfg, err := oscratClientFromRoot(root); err == nil {
+		_, created, perr := oc.EnsureProduct(slug, triage.ProductMeta{
+			DisplayName: displayName,
+			Acronym:     acronym,
+			Description: "CRA product " + slug,
+			Type:        prodType,
+			Category:    category,
+		})
+		if perr != nil {
+			return fmt.Errorf("OSCRAT product '%s' (team %s) failed: %w", displayName, cfg.OscratTeamSlug, perr)
 		}
-		email := env["OSCRAT_AUTH_EMAIL"]
-		if email == "" {
-			email = "admin@cra.local"
-		}
-		jar, _ := cookiejar.New(nil)
-		oc := &http.Client{Jar: jar, Timeout: 10 * time.Second, Transport: client.Transport}
-		base := "https://oscrat." + domain
-		if resp, err := oc.Get(base + "/api/auth/csrf"); err == nil {
-			var csrf struct {
-				Token string `json:"csrfToken"`
-			}
-			_ = json.NewDecoder(resp.Body).Decode(&csrf)
-			resp.Body.Close()
-			if csrf.Token != "" {
-				form := url.Values{"csrfToken": {csrf.Token}, "email": {email}, "password": {strings.TrimSpace(string(pwBytes))}, "json": {"true"}}
-				if lr, err := oc.Post(base+"/api/auth/callback/credentials", "application/x-www-form-urlencoded", strings.NewReader(form.Encode())); err == nil {
-					_, _ = io.Copy(io.Discard, lr.Body)
-					lr.Body.Close()
-				}
-				pBody, _ := json.Marshal(map[string]string{
-					"name":            displayName,
-					"acronym":         acronym,
-					"description":     "CRA product " + slug,
-					"type":            prodType,
-					"productCategory": category,
-				})
-				if pr, err := oc.Post(base+"/api/teams/"+url.PathEscape(teamSlug)+"/products", "application/json", bytes.NewReader(pBody)); err == nil {
-					_, _ = io.Copy(io.Discard, pr.Body)
-					pr.Body.Close()
-					if pr.StatusCode == 409 {
-						fmt.Printf("OSCRAT product '%s': already exists.\n", displayName)
-					} else if pr.StatusCode >= 400 {
-						return fmt.Errorf("OSCRAT product '%s' (team %s) failed: HTTP %d", displayName, teamSlug, pr.StatusCode)
-					} else {
-						fmt.Printf("OSCRAT product '%s' (team %s): HTTP %d.\n", displayName, teamSlug, pr.StatusCode)
-					}
-				}
-			}
+		if created {
+			fmt.Printf("OSCRAT product '%s' (team %s): created.\n", displayName, cfg.OscratTeamSlug)
+		} else {
+			fmt.Printf("OSCRAT product '%s' (team %s): already exists.\n", displayName, cfg.OscratTeamSlug)
 		}
 	}
 

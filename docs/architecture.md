@@ -40,7 +40,7 @@ container.
 | Host hardening (`host/`) | host | SSH (`ADMIN_CIDRS`) | `inet cra_input`, `DOCKER-USER` | AppArmor, `auditd`, `fail2ban`, PQ-hybrid SSH, sysctl |
 | Traefik | `core` | Ports 80 and 443 | `traefik_edge`, `edge_*` | Static routing, no `docker.sock`, redacted JSON logs |
 | Dependency-Track `5.2.3` + `dtrack-db` | `core` | `sbom`, `sbom-api` | `edge_dtrack_*`, `dtrack_internal`, `dtrack_egress` | `DT_*` env vars, embedded Postgres queues/search/cache/metrics, `:9000` mgmt, `2g` default DB (`4g` prod); mirrors NVD, ENISA EU KEV, CISA KEV, OSV, EPSS |
-| OSCRAT + `oscrat-db` | `core` | `oscrat` | `edge_oscrat`, `oscrat_internal` | Non-root UID `1000:1000`, `oscrat_env` secret; uses NextAuth email/password login (Authelia SSO planned) |
+| OSCRAT + `oscrat-db` | `core` | `oscrat` | `edge_oscrat`, `oscrat_internal` | Non-root UID `1000:1000`, `oscrat_env` secret; local NextAuth login plus Authelia OIDC SSO when `--profile sso` is enabled |
 | SeaweedFS S3 | `core` | Internal only | `archive_internal` | Non-Admin IAM (`seaweed_s3_config`); stores SBOMs, firmware, and signatures |
 | `triage-bridge` (`crakit serve`) | `core` | `ingest`, `sign` | `triage_internal`, `edge_*`, `archive_internal`, `signing_internal` | `FROM scratch`, `128m` default limit, `/tmp` streaming, retry queue, scoped tokens, alert webhook |
 | `step-ca` | `local-ca` | Internal only | `ca_internal` | Lab and air-gap TLS CA; uses `step_ca_init_password` secret |
@@ -51,7 +51,7 @@ container.
 | OpenBao (`2.7.4`) | `signing` | Via `sign` only | `signing_internal` | Isolated Transit KMS (`raft` storage, stdout audit) with non-exportable keys |
 | Prometheus, `crakit-exporter`, Grafana, VictoriaMetrics, VictoriaLogs | `observability` | `https://<domain>`, `grafana` | `obs_internal`, `edge_grafana`, `edge_*` | Live dashboards, metrics, and log retention; collectors and TSDBs are internal only |
 | Headscale | `vpn` | `vpn` | `edge_headscale` | WireGuard mesh for remote ops and runners; metrics on `127.0.0.1:9090`; off in air-gap |
-| Authelia (`4.39.28`) | `sso` | `auth` | `edge_authelia` | Login `admin` / `secrets/sso-admin.pass`; ForwardAuth (Grafana, Gitea) and OIDC (Dependency-Track, hawkBit) |
+| Authelia (`4.39.28`) | `sso` | `auth` | `edge_authelia` | Login `admin` / `secrets/sso-admin.pass`; ForwardAuth (Grafana, Gitea) and OIDC (Dependency-Track, hawkBit, OSCRAT) |
 | Restic (`host/backup.sh`) | `backup` | Internal only | `backup_egress` | Encrypted off-box backups (use Object Lock / WORM targets for immutability) |
 
 ## Sizing

@@ -68,6 +68,8 @@ type Config struct {
 	OscratTeamSlug     string
 	OscratAuthEmail    string
 	OscratAuthPassword string
+	OscratOrgAddress   string
+	OscratSyncInterval time.Duration
 	IngestToken        string
 	IngestTokens       map[string]string
 	SignToken          string
@@ -250,6 +252,19 @@ func LoadConfigFromEnv() (Config, error) {
 		}
 	}
 
+	syncInterval := 15 * time.Minute
+	if rawSync := strings.TrimSpace(os.Getenv("OSCRAT_SYNC_INTERVAL")); rawSync != "" {
+		if rawSync == "0" || rawSync == "0s" {
+			syncInterval = 0
+		} else {
+			d, err := time.ParseDuration(rawSync)
+			if err != nil || d < 0 {
+				return Config{}, fmt.Errorf("OSCRAT_SYNC_INTERVAL must be a valid non-negative duration (e.g. 15m or 0), got %q", rawSync)
+			}
+			syncInterval = d
+		}
+	}
+
 	return Config{
 		Bind:               bind,
 		Port:               port,
@@ -260,6 +275,8 @@ func LoadConfigFromEnv() (Config, error) {
 		OscratTeamSlug:     strings.TrimSpace(os.Getenv("OSCRAT_TEAM_SLUG")),
 		OscratAuthEmail:    strings.TrimSpace(os.Getenv("OSCRAT_AUTH_EMAIL")),
 		OscratAuthPassword: readOptionalFile(strings.TrimSpace(os.Getenv("OSCRAT_AUTH_PASSWORD_FILE"))),
+		OscratOrgAddress:   strings.TrimSpace(os.Getenv("OSCRAT_ORG_ADDRESS")),
+		OscratSyncInterval: syncInterval,
 		IngestToken:        readOptionalFile(strings.TrimSpace(os.Getenv("INGEST_TOKEN_FILE"))),
 		IngestTokens:       ingestTokens,
 		SignToken:          readOptionalFile(strings.TrimSpace(os.Getenv("SIGN_TOKEN_FILE"))),
@@ -283,12 +300,18 @@ type StoredEvent struct {
 	EventID           string            `json:"event_id"`
 	Nonce             string            `json:"nonce"`
 	CVE               string            `json:"cve"`
+	AdvisoryID        string            `json:"advisory_id,omitempty"`
 	PURL              string            `json:"purl"`
 	Product           string            `json:"product"`
 	Version           string            `json:"version"`
 	CVSS              *float64          `json:"cvss,omitempty"`
 	KEV               bool              `json:"kev"`
 	ActivelyExploited bool              `json:"actively_exploited"`
+	ExistingVEXStatus string            `json:"existing_vex_status,omitempty"`
+	VEXJustification  string            `json:"vex_justification,omitempty"`
+	VEXDetails        string            `json:"vex_details,omitempty"`
+	Suppressed        bool              `json:"suppressed,omitempty"`
+	References        []string          `json:"references,omitempty"`
 	Source            string            `json:"source,omitempty"`
 	DetectedAt        string            `json:"detected_at"`
 	ReceivedAt        string            `json:"received_at"`
@@ -312,6 +335,9 @@ func cloneEvent(ev *StoredEvent) *StoredEvent {
 	if ev.CVSS != nil {
 		v := *ev.CVSS
 		cp.CVSS = &v
+	}
+	if ev.References != nil {
+		cp.References = slices.Clone(ev.References)
 	}
 	if ev.AlertedStages != nil {
 		cp.AlertedStages = slices.Clone(ev.AlertedStages)
@@ -631,6 +657,15 @@ func isDTrackVulnGroup(grp string) bool {
 	}
 }
 
+func isDTrackAuditGroup(grp string) bool {
+	switch grp {
+	case "PROJECT_AUDIT_CHANGE", "GROUP_PROJECT_AUDIT_CHANGE":
+		return true
+	default:
+		return false
+	}
+}
+
 func parseNotificationTimestamp(raw any) (time.Time, error) {
 	if raw == nil {
 		return time.Now().UTC(), nil
@@ -667,8 +702,12 @@ func parseEvent(rawBody []byte, sigHeader string) ([]*StoredEvent, time.Time, er
 		return nil, time.Time{}, errors.New("invalid_json")
 	}
 	if notif, ok := raw["notification"].(map[string]any); ok {
-		if grp, _ := notif["group"].(string); isDTrackVulnGroup(grp) {
+		grp, _ := notif["group"].(string)
+		if isDTrackVulnGroup(grp) {
 			return normalizeDTrackEvent(notif, rawBody, sigHeader)
+		}
+		if isDTrackAuditGroup(grp) {
+			return normalizeDTrackAuditEvent(notif, rawBody)
 		}
 	}
 	ev, detected, err := validateNormalizedEvent(raw)
@@ -841,6 +880,87 @@ func normalizeDTrackEvent(notif map[string]any, rawBody []byte, sigHeader string
 	return events, detected, nil
 }
 
+func normalizeDTrackAuditEvent(notif map[string]any, rawBody []byte) ([]*StoredEvent, time.Time, error) {
+	subj, _ := notif["subject"].(map[string]any)
+	analysis, _ := subj["analysis"].(map[string]any)
+	comp, _ := subj["component"].(map[string]any)
+	vuln, _ := subj["vulnerability"].(map[string]any)
+	if analysis == nil || vuln == nil {
+		return nil, time.Time{}, errors.New("notification.subject.analysis and vulnerability are required for PROJECT_AUDIT_CHANGE")
+	}
+
+	vulnID, _ := vuln["vulnId"].(string)
+	if !cveRe.MatchString(vulnID) && !advisoryRe.MatchString(vulnID) {
+		return nil, time.Time{}, errors.New("vulnerability.vulnId must be a valid CVE or advisory identifier")
+	}
+
+	purl := ""
+	if comp != nil {
+		purl, _ = comp["purl"].(string)
+		if !purlRe.MatchString(purl) {
+			cn := strings.Trim(sanitizeNameRe.ReplaceAllString(asString(comp["name"]), "-"), "-")
+			cv := strings.Trim(sanitizeVerRe.ReplaceAllString(asString(comp["version"]), "-"), "-")
+			if cn != "" {
+				if cv == "" {
+					cv = "unknown"
+				}
+				purl = "pkg:generic/" + cn + "@" + cv
+			}
+		}
+	}
+	if purl == "" {
+		purl = "pkg:generic/unknown@unknown"
+	}
+
+	var prod, ver string
+	if proj, ok := subj["project"].(map[string]any); ok && proj != nil {
+		prod = strings.Trim(sanitizeNameRe.ReplaceAllString(asString(proj["name"]), "-"), "-")
+		ver = strings.Trim(sanitizeVerRe.ReplaceAllString(asString(proj["version"]), "-"), "-")
+	}
+	if prod == "" && comp != nil {
+		prod = strings.Trim(sanitizeNameRe.ReplaceAllString(asString(comp["name"]), "-"), "-")
+	}
+	if prod == "" {
+		prod = "unknown"
+	}
+	if ver == "" && comp != nil {
+		ver = strings.Trim(sanitizeVerRe.ReplaceAllString(asString(comp["version"]), "-"), "-")
+	}
+	if ver == "" {
+		ver = "unknown"
+	}
+
+	detected, err := parseNotificationTimestamp(notif["timestamp"])
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	sum := sha256.Sum256(rawBody)
+	digest := hex.EncodeToString(sum[:])
+
+	ev := &StoredEvent{
+		EventID:           "dt-audit-" + digest[:24],
+		Nonce:             digest,
+		CVE:               vulnID,
+		PURL:              purl,
+		Product:           prod,
+		Version:           ver,
+		KEV:               asBool(vuln["kev"]) || asBool(vuln["isKev"]),
+		ActivelyExploited: asBool(vuln["activelyExploited"]) || asBool(vuln["actively_exploited"]),
+		ExistingVEXStatus: asString(analysis["state"]),
+		VEXJustification:  asString(analysis["justification"]),
+		VEXDetails:        asString(analysis["details"]),
+		Suppressed:        asBool(analysis["suppressed"]) || asBool(analysis["isSuppressed"]),
+		Source:            "dependency-track-vex",
+		DetectedAt:        detected.Format(time.RFC3339),
+	}
+	if v, ok := vuln["cvssv3"].(float64); ok && v >= 0 && v <= 10 {
+		ev.CVSS = &v
+	} else if v, ok := vuln["cvssV3BaseScore"].(float64); ok && v >= 0 && v <= 10 {
+		ev.CVSS = &v
+	}
+	return []*StoredEvent{ev}, detected, nil
+}
+
 func validateNormalizedEvent(raw map[string]any) (*StoredEvent, time.Time, error) {
 	for k := range raw {
 		if !allowedKeys[k] {
@@ -893,21 +1013,25 @@ func validateNormalizedEvent(raw map[string]any) (*StoredEvent, time.Time, error
 	if err != nil {
 		return nil, time.Time{}, errors.New("detected_at must be RFC3339")
 	}
+	var advID string
 	if advRaw, exists := raw["advisory_id"]; exists && advRaw != nil {
 		adv, ok := advRaw.(string)
 		if !ok || (adv != "" && !advisoryRe.MatchString(adv)) {
 			return nil, time.Time{}, errors.New("invalid advisory_id")
 		}
+		advID = adv
 	}
 	ev := &StoredEvent{
 		EventID:           eventID,
 		Nonce:             nonce,
 		CVE:               cve,
+		AdvisoryID:        advID,
 		PURL:              purl,
 		Product:           prod,
 		Version:           ver,
 		KEV:               kev,
 		ActivelyExploited: asBool(raw["actively_exploited"]),
+		ExistingVEXStatus: asString(raw["existing_vex_status"]),
 		Source:            asString(raw["source"]),
 		DetectedAt:        detected.UTC().Format(time.RFC3339),
 	}
@@ -931,320 +1055,17 @@ func normKey(s string) string {
 	return nonAlnumRe.ReplaceAllString(strings.ToLower(s), "")
 }
 
-func mapOscratSeverity(ev *StoredEvent) string {
-	if ev.KEV || ev.ActivelyExploited {
-		return "CRITICAL"
-	}
-	if ev.CVSS != nil {
-		switch {
-		case *ev.CVSS >= 9.0:
-			return "CRITICAL"
-		case *ev.CVSS >= 7.0:
-			return "HIGH"
-		case *ev.CVSS >= 4.0:
-			return "MEDIUM"
-		default:
-			return "LOW"
-		}
-	}
-	return "MEDIUM"
-}
-
-type OscratClient struct {
-	cfg      Config
-	mu       sync.Mutex
-	client   *http.Client
-	cookies  map[string]string
-	loggedIn bool
-}
-
-func NewOscratClient(cfg Config) *OscratClient {
-	return &OscratClient{
-		cfg:     cfg,
-		client:  &http.Client{Timeout: 10 * time.Second},
-		cookies: map[string]string{},
-	}
-}
-
-func (c *OscratClient) sameOscratOrigin(u *url.URL) bool {
-	if u == nil || c.cfg.OscratAPIURL == "" {
-		return false
-	}
-	base, err := url.Parse(c.cfg.OscratAPIURL)
-	if err != nil {
-		return false
-	}
-	return u.Scheme == base.Scheme && u.Host == base.Host
-}
-
-func (c *OscratClient) applyCookiesLocked(req *http.Request) {
-	if len(c.cookies) == 0 || !c.sameOscratOrigin(req.URL) {
-		return
-	}
-	names := make([]string, 0, len(c.cookies))
-	for name := range c.cookies {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	parts := make([]string, 0, len(names))
-	for _, name := range names {
-		parts = append(parts, name+"="+c.cookies[name])
-	}
-	req.Header.Set("Cookie", strings.Join(parts, "; "))
-}
-
-func (c *OscratClient) storeCookiesLocked(resp *http.Response) {
-	if resp == nil {
-		return
-	}
-	if resp.Request != nil && !c.sameOscratOrigin(resp.Request.URL) {
-		return
-	}
-	if c.cookies == nil {
-		c.cookies = map[string]string{}
-	}
-	for _, ck := range resp.Cookies() {
-		if ck.Name == "" {
-			continue
-		}
-		if ck.MaxAge < 0 || ck.Value == "" {
-			delete(c.cookies, ck.Name)
-			continue
-		}
-		c.cookies[ck.Name] = ck.Value
-	}
-}
-
-func ForwardToOscrat(cfg Config, ev *StoredEvent) string {
-	return NewOscratClient(cfg).Forward(ev)
-}
-
-func (c *OscratClient) Forward(ev *StoredEvent) string {
-	if c.cfg.OscratTeamSlug != "" && c.cfg.OscratAuthEmail != "" && c.cfg.OscratAuthPassword != "" {
-		return c.forwardApp(ev)
-	}
-	body, _ := json.Marshal(ev)
-	req, err := http.NewRequest(http.MethodPost, c.cfg.OscratAPIURL, bytes.NewReader(body))
-	if err != nil {
-		return "unreachable"
-	}
-	req.Header.Set("Content-Type", "application/json")
-	if c.cfg.OscratAPIToken != "" {
-		req.Header.Set("Authorization", "Bearer "+c.cfg.OscratAPIToken)
-	}
-	resp, err := c.client.Do(req)
-	if err != nil {
-		return "unreachable"
-	}
-	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, resp.Body)
-	return fmt.Sprintf("http_%d", resp.StatusCode)
-}
-
-func (c *OscratClient) jsonReqLocked(base, method, path string, payload any) (int, map[string]any, error) {
-	var r io.Reader
-	if payload != nil {
-		b, _ := json.Marshal(payload)
-		r = bytes.NewReader(b)
-	}
-	req, err := http.NewRequest(method, base+path, r)
-	if err != nil {
-		return 0, nil, err
-	}
-	req.Header.Set("Accept", "application/json")
-	if payload != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	c.applyCookiesLocked(req)
-	resp, err := c.client.Do(req)
-	if err != nil {
-		return 0, nil, err
-	}
-	defer resp.Body.Close()
-	c.storeCookiesLocked(resp)
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-	var out map[string]any
-	_ = json.Unmarshal(raw, &out)
-	return resp.StatusCode, out, nil
-}
-
-func (c *OscratClient) loginLocked(base string) string {
-	c.cookies = map[string]string{}
-	c.loggedIn = false
-
-	code, csrf, err := c.jsonReqLocked(base, http.MethodGet, "/api/auth/csrf", nil)
-	if err != nil {
-		return "unreachable"
-	}
-	csrfTok, _ := csrf["csrfToken"].(string)
-	if code != 200 || csrfTok == "" {
-		return fmt.Sprintf("oscrat_csrf_%d", code)
-	}
-
-	form := url.Values{
-		"csrfToken": {csrfTok},
-		"email":     {c.cfg.OscratAuthEmail},
-		"password":  {c.cfg.OscratAuthPassword},
-		"json":      {"true"},
-	}
-	lreq, err := http.NewRequest(http.MethodPost, base+"/api/auth/callback/credentials", strings.NewReader(form.Encode()))
-	if err != nil {
-		return "unreachable"
-	}
-	lreq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	lreq.Header.Set("Accept", "application/json")
-	c.applyCookiesLocked(lreq)
-	lresp, err := c.client.Do(lreq)
-	if err != nil {
-		return "unreachable"
-	}
-	c.storeCookiesLocked(lresp)
-	_, _ = io.Copy(io.Discard, lresp.Body)
-	lresp.Body.Close()
-	if lresp.StatusCode >= 400 {
-		return fmt.Sprintf("oscrat_auth_%d", lresp.StatusCode)
-	}
-	c.loggedIn = true
-	return ""
-}
-
-func (c *OscratClient) authedJSONLocked(base, method, path string, payload any) (int, map[string]any, string) {
-	reusedSession := c.loggedIn
-	if !reusedSession {
-		if errStatus := c.loginLocked(base); errStatus != "" {
-			return 0, nil, errStatus
-		}
-	}
-	code, out, err := c.jsonReqLocked(base, method, path, payload)
-	if err != nil {
-		return 0, nil, "unreachable"
-	}
-	if code == http.StatusUnauthorized || code == http.StatusForbidden {
-		if !reusedSession {
-			c.loggedIn = false
-			return code, out, ""
-		}
-		if errStatus := c.loginLocked(base); errStatus != "" {
-			return 0, nil, errStatus
-		}
-		code, out, err = c.jsonReqLocked(base, method, path, payload)
-		if err != nil {
-			return 0, nil, "unreachable"
-		}
-		if code == http.StatusUnauthorized || code == http.StatusForbidden {
-			c.loggedIn = false
-		}
-	}
-	return code, out, ""
-}
-
-func (c *OscratClient) forwardApp(ev *StoredEvent) string {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
-	base := strings.TrimRight(c.cfg.OscratAPIURL, "/")
-	slug := url.PathEscape(c.cfg.OscratTeamSlug)
-
-	code, prodResp, errStatus := c.authedJSONLocked(base, http.MethodGet, "/api/teams/"+slug+"/products", nil)
-	if errStatus != "" {
-		return errStatus
-	}
-	if code != 200 {
-		return fmt.Sprintf("oscrat_products_%d", code)
-	}
-	targetKey := normKey(ev.Product)
-	var productID string
-	if arr, ok := prodResp["data"].([]any); ok {
-		for _, item := range arr {
-			p, _ := item.(map[string]any)
-			pid := asString(p["id"])
-			pname := asString(p["name"])
-			pacronym := asString(p["acronym"])
-			pidStripped := strings.TrimPrefix(pid, "prod_")
-			if targetKey != "" && (targetKey == normKey(pname) || targetKey == normKey(pacronym) || targetKey == normKey(pid) || targetKey == normKey(pidStripped)) {
-				productID = pid
-				break
-			}
-		}
-	}
-	if productID == "" {
-		return "oscrat_product_not_found"
-	}
-
-	pEsc := url.PathEscape(productID)
-	code, verResp, errStatus := c.authedJSONLocked(base, http.MethodGet, "/api/teams/"+slug+"/products/"+pEsc+"/versions", nil)
-	if errStatus != "" {
-		return errStatus
-	}
-	if code != 200 {
-		return fmt.Sprintf("oscrat_versions_%d", code)
-	}
-	var versionID string
-	if arr, ok := verResp["data"].([]any); ok {
-		for _, item := range arr {
-			v, _ := item.(map[string]any)
-			if asString(v["version"]) == ev.Version {
-				versionID = asString(v["id"])
-				break
-			}
-		}
-	}
-	if versionID == "" {
-		code, created, errStatus := c.authedJSONLocked(base, http.MethodPost, "/api/teams/"+slug+"/products/"+pEsc+"/versions", map[string]any{
-			"version": ev.Version,
-			"status":  "ACTIVE",
-		})
-		if errStatus != "" {
-			return errStatus
-		}
-		if (code == 200 || code == 201) && created != nil {
-			if d, ok := created["data"].(map[string]any); ok {
-				versionID = asString(d["id"])
-			}
-		}
-		if versionID == "" {
-			return fmt.Sprintf("oscrat_version_create_%d", code)
-		}
-	}
-
-	vEsc := url.PathEscape(versionID)
-	src := ev.Source
-	if src == "" {
-		src = "dependency-track"
-	}
-	disc := ev.DetectedAt
-	if len(disc) >= 10 {
-		disc = disc[:10]
-	}
-	code, _, errStatus = c.authedJSONLocked(base, http.MethodPost, "/api/teams/"+slug+"/products/"+pEsc+"/versions/"+vEsc+"/vulnerabilities", map[string]any{
-		"name":                 ev.CVE,
-		"cve":                  ev.CVE,
-		"description":          fmt.Sprintf("Detected by %s in %s %s (%s). Event: %s.", src, ev.Product, ev.Version, ev.PURL, ev.EventID),
-		"severity":             mapOscratSeverity(ev),
-		"status":               "RECEIPT",
-		"dateOfDiscovery":      disc,
-		"affectedMemberStates": []string{},
-	})
-	if errStatus != "" {
-		return errStatus
-	}
-	if code == 200 || code == 201 {
-		return "oscrat_created"
-	}
-	if code == 409 {
-		return "oscrat_exists"
-	}
-	return fmt.Sprintf("oscrat_http_%d", code)
-}
-
 func isTransientOscratError(status string) bool {
 	if status == "unreachable" || strings.HasPrefix(status, "oscrat_csrf_") {
 		return true
 	}
 	for _, prefix := range []string{
 		"oscrat_auth_5",
+		"oscrat_join_5",
+		"oscrat_team_5",
 		"oscrat_http_5",
 		"oscrat_products_5",
+		"oscrat_product_create_5",
 		"oscrat_versions_5",
 		"oscrat_version_create_5",
 		"http_5",
@@ -1949,7 +1770,7 @@ func newHandlerWithClient(cfg Config, store *Store, oscrat *OscratClient) http.H
 			return
 		}
 		results := map[string]any{}
-		var sbomFiles, fwFiles []uploadedFile
+		var sbomFiles, fwFiles, oscratSBOMFiles []uploadedFile
 		for _, f := range files {
 			switch f.field {
 			case "sbom":
@@ -1976,6 +1797,7 @@ func newHandlerWithClient(cfg Config, store *Store, oscrat *OscratClient) http.H
 					cdxFiles = append(cdxFiles, converted)
 				}
 			}
+			oscratSBOMFiles = append(oscratSBOMFiles, cdxFiles...)
 			if len(cdxFiles) == 1 {
 				results["dtrack"] = ingestDTrack(cfg, product, version, cdxFiles[0])
 			} else if len(cdxFiles) > 1 {
@@ -1995,7 +1817,50 @@ func newHandlerWithClient(cfg Config, store *Store, oscrat *OscratClient) http.H
 		if len(fwFiles) > 0 {
 			results["hawkbit"] = ingestHawkbit(cfg, product, version, vendor, hawkbitType, fwFiles)
 		}
-		results["seaweedfs"] = ingestSeaweedFS(cfg, product, version, files)
+		s3Res := ingestSeaweedFS(cfg, product, version, files)
+		results["seaweedfs"] = s3Res
+		if oscrat.appConfigured() {
+			relEv := ReleaseEvidence{
+				Product: product,
+				ProductMeta: ProductMeta{
+					DisplayName: fields["product_name"],
+					Acronym:     fields["product_acronym"],
+					Type:        fields["product_type"],
+					Category:    fields["product_category"],
+				},
+				Version:          version,
+				Vendor:           vendor,
+				HawkbitType:      hawkbitType,
+				ReleaseDate:      fields["release_date"],
+				RepositoryURL:    fields["repository_url"],
+				CommitSHA:        fields["commit_sha"],
+				SigningKey:       fields["signing_key"],
+				SigningKeyHash:   fields["signing_key_hash"],
+				SigningAlgorithm: fields["signing_algorithm"],
+				Files:            files,
+				SBOMFiles:        oscratSBOMFiles,
+				DTrackStatus:     asString(results["dtrack"]),
+				HawkbitStatus:    asString(results["hawkbit"]),
+				SeaweedResults:   s3Res,
+				S3Bucket:         cfg.S3Bucket,
+			}
+			signKeyLookup := relEv.SigningKey
+			if signKeyLookup == "" && hasRole(files, "signature") {
+				signKeyLookup = product
+			}
+			if signKeyLookup != "" && cfg.OpenBaoURL != "" && cfg.OpenBaoToken != "" {
+				if ki, kerr := openBaoReadKey(cfg, signKeyLookup, 0); kerr == nil {
+					relEv.SigningKey = ki.Key
+					relEv.SigningKeyType = ki.KeyType
+					relEv.SigningKeyVersion = ki.LatestVersion
+					if relEv.SigningKeyHash == "" {
+						relEv.SigningKeyHash = ki.KeyHashSHA256
+					}
+					relEv.PublicKeyPEM = ki.PublicKeyPEM
+				}
+			}
+			results["oscrat"] = oscrat.SyncRelease(relEv)
+		}
 		hashes := make(map[string]string, len(files))
 		for _, f := range files {
 			hashes[f.name] = f.sha256
@@ -2007,6 +1872,53 @@ func newHandlerWithClient(cfg Config, store *Store, oscrat *OscratClient) http.H
 			"sha256":  hashes,
 			"results": results,
 		})
+	})
+
+	mux.HandleFunc("/v1/sync", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method_not_allowed"})
+			return
+		}
+		tok := r.Header.Get("X-Triage-Token")
+		if tok == "" || !hmac.Equal([]byte(tok), cfg.WebhookSecret) {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+			return
+		}
+		summary := RunFullSync(cfg, oscrat)
+		writeJSON(w, http.StatusOK, summary)
+	})
+
+	mux.HandleFunc("/v1/sync/backup", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method_not_allowed"})
+			return
+		}
+		tok := r.Header.Get("X-Triage-Token")
+		if tok == "" || !hmac.Equal([]byte(tok), cfg.WebhookSecret) {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+			return
+		}
+		rawBody, err := io.ReadAll(io.LimitReader(r.Body, 64<<10))
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "read_error"})
+			return
+		}
+		var payload BackupSyncPayload
+		dec := json.NewDecoder(bytes.NewReader(rawBody))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&payload); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_json"})
+			return
+		}
+		if !oscrat.appConfigured() {
+			writeJSON(w, http.StatusOK, map[string]string{"status": "skipped_not_configured"})
+			return
+		}
+		if err := oscrat.SyncBackupStatus(payload); err != nil {
+			writeJSON(w, http.StatusBadGateway, map[string]string{"error": "oscrat_sync_failed", "detail": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"status": "synced"})
 	})
 
 	registerSigningRoutes(mux, cfg, maxIngest)
@@ -2023,6 +1935,7 @@ func startBackgroundLoop(ctx context.Context, cfg Config, store *Store, oscrat *
 		defer close(done)
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
+		var lastSync time.Time
 		for {
 			select {
 			case <-ctx.Done():
@@ -2034,6 +1947,12 @@ func startBackgroundLoop(ctx context.Context, cfg Config, store *Store, oscrat *
 				}
 				if cfg.AlertWebhookURL != "" {
 					CheckDeadlineAlertsOnce(cfg, store, now)
+				}
+				if oscrat != nil && oscrat.appConfigured() && cfg.OscratSyncInterval > 0 {
+					if lastSync.IsZero() || now.Sub(lastSync) >= cfg.OscratSyncInterval {
+						lastSync = now
+						RunFullSync(cfg, oscrat)
+					}
 				}
 			}
 		}

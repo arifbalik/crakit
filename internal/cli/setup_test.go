@@ -211,7 +211,7 @@ func TestProvisionDTrackWebhookV5FlowAndIdempotency(t *testing.T) {
 		gotPost["level"] != "INFORMATIONAL" {
 		t.Fatalf("unexpected POST rule payload: %#v", gotPost)
 	}
-	wantNotifyOn := []any{"NEW_VULNERABILITY", "NEW_VULNERABLE_DEPENDENCY"}
+	wantNotifyOn := []any{"NEW_VULNERABILITY", "NEW_VULNERABLE_DEPENDENCY", "PROJECT_AUDIT_CHANGE"}
 	if !reflect.DeepEqual(gotPost["notifyOn"], wantNotifyOn) {
 		t.Fatalf("unexpected notifyOn: got %#v want %#v", gotPost["notifyOn"], wantNotifyOn)
 	}
@@ -492,5 +492,139 @@ func TestRunLogins(t *testing.T) {
 	}
 	if strings.Contains(out, "{noop}") {
 		t.Fatalf("expected {noop} stripped from hawkBit password:\n%s", out)
+	}
+}
+
+func TestRunBootstrapOSCRATAndSyncBackupCLI(t *testing.T) {
+	var (
+		mu          sync.Mutex
+		joined      bool
+		teamCreated bool
+		backupDoc   string
+	)
+	mockOscrat := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/auth/join":
+			joined = true
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"data":{"user":{"id":"u1"}}}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/auth/csrf":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"csrfToken":"tok"}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/auth/callback/credentials":
+			if !joined {
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`{"url":"/auth/login?error=invalid-credentials"}`))
+				return
+			}
+			http.SetCookie(w, &http.Cookie{Name: "next-auth.session-token", Value: "s1", Path: "/"})
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"url":"/"}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/auth/session":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"user":{"id":"u1"}}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/teams":
+			if teamCreated {
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`{"data":[{"id":"t1","slug":"cra-lab"}]}`))
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"data":[]}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/teams":
+			teamCreated = true
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"data":{"id":"t1","slug":"cra-lab"}}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/teams/cra-lab/data":
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"data":{}}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/teams/cra-lab/documentation":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"data":[]}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/teams/cra-lab/documentation":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			backupDoc, _ = body["content"].(string)
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"data":{"id":"doc1"}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer mockOscrat.Close()
+
+	root := t.TempDir()
+	sec := filepath.Join(root, "secrets")
+	if err := os.MkdirAll(sec, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(root, ".env"), []byte("CRA_DOMAIN=cra.test\nOSCRAT_TEAM_SLUG=cra-lab\nOSCRAT_AUTH_EMAIL=admin@cra.test\n"), 0o600)
+	_ = os.WriteFile(filepath.Join(sec, "oscrat-admin.pass"), []byte("Cra!TestPass9\n"), 0o600)
+	t.Setenv("OSCRAT_API_URL", mockOscrat.URL)
+
+	if err := RunBootstrapOSCRAT(root); err != nil {
+		t.Fatalf("RunBootstrapOSCRAT failed: %v", err)
+	}
+	if err := RunSyncOSCRAT(root, []string{
+		"--backup-status", "ok",
+		"--backup-scheme", "s3",
+		"--backup-verified",
+		"--backup-dbs", "dtrack-db,oscrat-db",
+	}); err != nil {
+		t.Fatalf("RunSyncOSCRAT --backup-status failed: %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if !joined || !teamCreated {
+		t.Fatalf("expected bootstrap to join and create team: joined=%t team=%t", joined, teamCreated)
+	}
+	if !strings.Contains(backupDoc, "dtrack-db, oscrat-db") || !strings.Contains(backupDoc, "`s3`") {
+		t.Fatalf("unexpected backup doc content: %s", backupDoc)
+	}
+}
+
+func TestAutheliaTemplateRendersOscratOIDCClient(t *testing.T) {
+	tmplBytes, err := os.ReadFile(filepath.Join("..", "..", "config", "authelia", "configuration.yml.tmpl"))
+	if err != nil {
+		t.Fatalf("read authelia template: %v", err)
+	}
+	root := t.TempDir()
+	files := map[string]string{
+		"config/traefik/dynamic.yml.tmpl":                                  "domain: ${CRA_DOMAIN}\n",
+		"config/headscale/config.yaml.tmpl":                                "server_url: https://vpn.${CRA_DOMAIN}\n",
+		"config/authelia/configuration.yml.tmpl":                           string(tmplBytes),
+		"config/grafana/provisioning/dashboards/crakit-overview.json.tmpl": `{"panels":[{"id":100}]}`,
+		".env": "CRA_DOMAIN=lab.example\nCOMPOSE_PROFILES=sso\nSSO_ENABLED=true\n",
+	}
+	for rel, content := range files {
+		p := filepath.Join(root, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("CRA_ACTIVE_SERVICES", "oscrat,dtrack")
+	if err := RunRenderAll(root); err != nil {
+		t.Fatalf("RunRenderAll failed: %v", err)
+	}
+	rendered, err := os.ReadFile(filepath.Join(root, "config", "authelia", "configuration.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(rendered)
+	for _, want := range []string{
+		`client_id: "oscrat"`,
+		`https://oscrat.lab.example/api/auth/callback/oidc`,
+		`claims_policy: "cra_apps"`,
+		`token_endpoint_auth_method: "none"`,
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("rendered authelia config missing %q", want)
+		}
 	}
 }

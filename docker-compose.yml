@@ -192,7 +192,9 @@ services:
       - ./secrets/tls:/etc/traefik/tls:ro
     networks:
       traefik_edge: {}
-      edge_oscrat: {}
+      edge_oscrat:
+        aliases:
+          - auth.${CRA_DOMAIN:-cra.local}
       edge_grafana: {}
       edge_dtrack_ui: {}
       edge_dtrack_api:
@@ -346,8 +348,19 @@ services:
       - NEXT_PUBLIC_APP_URL=https://oscrat.${CRA_DOMAIN:-cra.local}
       - NEXTAUTH_URL=https://oscrat.${CRA_DOMAIN:-cra.local}
       - CONFIRM_EMAIL=false
+      - AUTH_PROVIDERS=credentials
+      - OIDC_ENABLED=${SSO_ENABLED:-false}
+      - OIDC_ISSUER=https://auth.${CRA_DOMAIN:-cra.local}
+      - OIDC_CLIENT_ID=oscrat
+      - OIDC_DISPLAY_NAME=Authelia SSO
+      - OIDC_SCOPES=openid profile email groups
+      - OIDC_AUTO_LINK_EMAIL=true
+      - OIDC_DEFAULT_TEAM_SLUG=${OSCRAT_TEAM_SLUG:-cra-lab}
+      - OIDC_ADMIN_GROUPS=admins
+      - NODE_EXTRA_CA_CERTS=/run/secrets/cra_ca_cert
     secrets:
       - oscrat_env
+      - cra_ca_cert
     volumes:
       - ./host/with-secrets.sh:/usr/local/bin/with-secrets.sh:ro
     networks: [edge_oscrat, oscrat_internal]
@@ -874,6 +887,8 @@ services:
       - OSCRAT_TEAM_SLUG=${OSCRAT_TEAM_SLUG:-cra-lab}
       - OSCRAT_AUTH_EMAIL=${OSCRAT_AUTH_EMAIL:-admin@cra.local}
       - OSCRAT_AUTH_PASSWORD_FILE=/run/secrets/oscrat_admin_password
+      - OSCRAT_ORG_ADDRESS=${OSCRAT_ORG_ADDRESS:-Managed by crakit}
+      - OSCRAT_SYNC_INTERVAL=${OSCRAT_SYNC_INTERVAL:-15m}
       - OPENBAO_URL=http://openbao:8200
       - OPENBAO_TOKEN_FILE=/run/secrets/openbao_signer_token
       - ALERT_WEBHOOK_URL=${ALERT_WEBHOOK_URL:-}

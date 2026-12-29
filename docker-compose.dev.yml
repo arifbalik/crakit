@@ -1,9 +1,11 @@
-# Local dev override ONLY — builds OSCRAT images from ${OSCRAT_SRC} instead of pulling registry images.
+# Local dev override ONLY — builds OSCRAT images from ${OSCRAT_SRC} (including OIDC SSO support)
+# instead of pulling registry images.
 # Usage: docker compose -f docker-compose.yml -f docker-compose.dev.yml build oscrat-frontend
 # Never use this override for Stage-2 customer installs.
 
 services:
   oscrat-frontend:
+    image: oscrat-frontend:local
     build:
       context: ${OSCRAT_SRC:-../OSCRAT}
       dockerfile: Dockerfile.frontend
@@ -13,6 +15,7 @@ services:
         NEXT_PUBLIC_MATOMO_SITE_ID: ""
 
   oscrat-jobrunner:
+    image: oscrat-jobrunner:local
     build:
       context: ${OSCRAT_SRC:-../OSCRAT}
       dockerfile: Dockerfile.jobrunner

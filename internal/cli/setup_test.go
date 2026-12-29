@@ -538,6 +538,14 @@ func TestRunBootstrapOSCRATAndSyncBackupCLI(t *testing.T) {
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte(`{"data":{"id":"t1","slug":"cra-lab"}}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/api/teams/cra-lab/data":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			payloadStr, ok := body["payload"].(string)
+			if !ok || !json.Valid([]byte(payloadStr)) {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":{"message":"Payload must be valid JSON"}}`))
+				return
+			}
 			w.WriteHeader(http.StatusCreated)
 			_, _ = w.Write([]byte(`{"data":{}}`))
 		case r.Method == http.MethodGet && r.URL.Path == "/api/teams/cra-lab/documentation":

@@ -1323,10 +1323,20 @@ func (c *OscratClient) SyncBackupStatus(p BackupSyncPayload) error {
 		"databases":         p.Databases,
 		"detail":            p.Detail,
 	}
-	_, _, _ = c.authedJSONLocked(base, http.MethodPost, "/api/teams/"+slug+"/data", map[string]any{
+	payloadJSON, err := json.Marshal(payload)
+	if err != nil {
+		return fmt.Errorf("OSCRAT backup payload marshal failed: %w", err)
+	}
+	tdCode, _, tdErr := c.authedJSONLocked(base, http.MethodPost, "/api/teams/"+slug+"/data", map[string]any{
 		"dataKey": "crakit_backup_status",
-		"payload": payload,
+		"payload": string(payloadJSON),
 	})
+	if tdErr != "" {
+		return fmt.Errorf("OSCRAT backup teamData sync failed: %s", tdErr)
+	}
+	if tdCode != http.StatusOK && tdCode != http.StatusCreated {
+		return fmt.Errorf("OSCRAT backup teamData sync failed: http_%d", tdCode)
+	}
 
 	var b strings.Builder
 	b.WriteString("# Backup and Evidence Retention Status\n\n")

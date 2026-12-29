@@ -112,7 +112,33 @@ func appendSPDXComponent(seen map[string]bool, out *[]cdxComponent, name, versio
 	*out = append(*out, comp)
 }
 
-func parseSPDXTagValue(raw []byte, seen map[string]bool, out *[]cdxComponent) {
+type spdxDocMeta struct {
+	created  string
+	supplier string
+	comment  string
+	tools    []string
+}
+
+func parseSPDXCreator(creator string, meta *spdxDocMeta) {
+	c := strings.TrimSpace(creator)
+	switch {
+	case strings.HasPrefix(c, "Organization:"):
+		org := strings.TrimSpace(strings.TrimPrefix(c, "Organization:"))
+		if idx := strings.Index(org, "("); idx > 0 {
+			org = strings.TrimSpace(org[:idx])
+		}
+		if org != "" && meta.supplier == "" {
+			meta.supplier = org
+		}
+	case strings.HasPrefix(c, "Tool:"):
+		tool := strings.TrimSpace(strings.TrimPrefix(c, "Tool:"))
+		if tool != "" {
+			meta.tools = appendUniqueString(meta.tools, tool)
+		}
+	}
+}
+
+func parseSPDXTagValue(raw []byte, seen map[string]bool, out *[]cdxComponent, meta *spdxDocMeta) {
 	var name, version, lic, purl, cpe string
 	flush := func() {
 		appendSPDXComponent(seen, out, name, version, lic, purl, cpe)
@@ -121,6 +147,14 @@ func parseSPDXTagValue(raw []byte, seen map[string]bool, out *[]cdxComponent) {
 	for _, line := range strings.Split(string(raw), "\n") {
 		line = strings.TrimSpace(line)
 		switch {
+		case strings.HasPrefix(line, "Created:") && meta.created == "":
+			meta.created = strings.TrimSpace(strings.TrimPrefix(line, "Created:"))
+		case strings.HasPrefix(line, "Creator:"):
+			parseSPDXCreator(strings.TrimPrefix(line, "Creator:"), meta)
+		case strings.HasPrefix(line, "DocumentComment:") && meta.comment == "":
+			c := strings.TrimSpace(strings.TrimPrefix(line, "DocumentComment:"))
+			c = strings.TrimPrefix(strings.TrimSuffix(c, "</text>"), "<text>")
+			meta.comment = strings.TrimSpace(c)
 		case strings.HasPrefix(line, "PackageName:"):
 			flush()
 			name = strings.TrimSpace(strings.TrimPrefix(line, "PackageName:"))
@@ -146,10 +180,15 @@ func parseSPDXTagValue(raw []byte, seen map[string]bool, out *[]cdxComponent) {
 	flush()
 }
 
-func parseSPDXJSON(raw []byte, seen map[string]bool, out *[]cdxComponent) error {
+func parseSPDXJSON(raw []byte, seen map[string]bool, out *[]cdxComponent, meta *spdxDocMeta) error {
 	var doc struct {
-		SPDXVersion string `json:"spdxVersion"`
-		Packages    []struct {
+		SPDXVersion  string `json:"spdxVersion"`
+		Comment      string `json:"comment"`
+		CreationInfo struct {
+			Created  string   `json:"created"`
+			Creators []string `json:"creators"`
+		} `json:"creationInfo"`
+		Packages []struct {
 			Name             string `json:"name"`
 			VersionInfo      string `json:"versionInfo"`
 			LicenseConcluded string `json:"licenseConcluded"`
@@ -165,6 +204,15 @@ func parseSPDXJSON(raw []byte, seen map[string]bool, out *[]cdxComponent) error 
 	}
 	if doc.SPDXVersion == "" {
 		return fmt.Errorf("not an SPDX JSON document")
+	}
+	if meta.created == "" {
+		meta.created = strings.TrimSpace(doc.CreationInfo.Created)
+	}
+	if meta.comment == "" {
+		meta.comment = strings.TrimSpace(doc.Comment)
+	}
+	for _, c := range doc.CreationInfo.Creators {
+		parseSPDXCreator(c, meta)
 	}
 	for _, p := range doc.Packages {
 		lic := p.LicenseConcluded
@@ -190,6 +238,7 @@ func parseSPDXJSON(raw []byte, seen map[string]bool, out *[]cdxComponent) error 
 func convertSPDXFilesToCycloneDX(product, version string, spdxFiles []uploadedFile) (uploadedFile, error) {
 	seen := map[string]bool{}
 	var components []cdxComponent
+	var docMeta spdxDocMeta
 	for _, sf := range spdxFiles {
 		raw, err := os.ReadFile(sf.path)
 		if err != nil {
@@ -197,12 +246,42 @@ func convertSPDXFilesToCycloneDX(product, version string, spdxFiles []uploadedFi
 		}
 		trimmed := strings.TrimSpace(string(raw))
 		if strings.HasPrefix(trimmed, "{") {
-			if err := parseSPDXJSON(raw, seen, &components); err != nil {
+			if err := parseSPDXJSON(raw, seen, &components, &docMeta); err != nil {
 				return uploadedFile{}, fmt.Errorf("parse SPDX JSON %s: %w", sf.name, err)
 			}
 		} else {
-			parseSPDXTagValue(raw, seen, &components)
+			parseSPDXTagValue(raw, seen, &components, &docMeta)
 		}
+	}
+
+	ts := docMeta.created
+	if ts == "" {
+		ts = time.Now().UTC().Format(time.RFC3339)
+	}
+	metaComp := map[string]any{
+		"type":    "firmware",
+		"name":    product,
+		"version": version,
+	}
+	if docMeta.comment != "" {
+		metaComp["description"] = docMeta.comment
+	}
+	if docMeta.supplier != "" {
+		metaComp["supplier"] = map[string]string{"name": docMeta.supplier}
+	}
+	metaObj := map[string]any{
+		"timestamp": ts,
+		"component": metaComp,
+	}
+	if docMeta.supplier != "" {
+		metaObj["supplier"] = map[string]string{"name": docMeta.supplier}
+	}
+	if len(docMeta.tools) > 0 {
+		tools := make([]map[string]string, 0, len(docMeta.tools))
+		for _, t := range docMeta.tools {
+			tools = append(tools, map[string]string{"name": t})
+		}
+		metaObj["tools"] = tools
 	}
 
 	bom := map[string]any{
@@ -210,15 +289,8 @@ func convertSPDXFilesToCycloneDX(product, version string, spdxFiles []uploadedFi
 		"specVersion":  "1.5",
 		"serialNumber": "urn:uuid:" + randomUUIDv4(),
 		"version":      1,
-		"metadata": map[string]any{
-			"timestamp": time.Now().UTC().Format(time.RFC3339),
-			"component": map[string]any{
-				"type":    "firmware",
-				"name":    product,
-				"version": version,
-			},
-		},
-		"components": components,
+		"metadata":     metaObj,
+		"components":   components,
 	}
 	raw, err := json.MarshalIndent(bom, "", "  ")
 	if err != nil {

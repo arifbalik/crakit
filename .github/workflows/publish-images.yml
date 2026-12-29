@@ -19,8 +19,8 @@ on:
         default: false
 
 env:
-  OSCRAT_REPO: UnicisTech/OSCRAT
-  OSCRAT_REF: c2e4eeb89f4a9469eda259a51e4f79e1f71b1c24
+  OSCRAT_REPO: arifbalik/OSCRAT
+  OSCRAT_REF: 2b01c16773d38bfd982d4c1d0603e8b9ba0042de
   HAWKBIT_REPO: eclipse-hawkbit/hawkbit
 
 concurrency:

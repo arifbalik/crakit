@@ -113,6 +113,7 @@ type ReleaseEvidence struct {
 type ReleaseSyncResult struct {
 	Status           string
 	SbomReportStatus string
+	VulnScanStatus   string
 	RepositoryStatus string
 	ConfigScanStatus string
 }
@@ -1673,6 +1674,85 @@ func (c *OscratClient) syncSbomReportLocked(base, slug, productID, versionID str
 	return fmt.Sprintf("error_http_%d", uCode)
 }
 
+func oscratReportStatus(rep map[string]any) string {
+	st := strings.ToUpper(asString(rep["status"]))
+	if st == "" {
+		if job, ok := rep["job"].(map[string]any); ok {
+			st = strings.ToUpper(asString(job["status"]))
+		}
+	}
+	return st
+}
+
+func (c *OscratClient) syncVulnScanReportLocked(base, slug, productID, versionID, sbomStatus string) string {
+	if sbomStatus != "created" && sbomStatus != "exists" {
+		return ""
+	}
+	pEsc := url.PathEscape(productID)
+	vEsc := url.PathEscape(versionID)
+	sbomListPath := fmt.Sprintf("/api/teams/%s/products/%s/versions/%s/sbom-reports", slug, pEsc, vEsc)
+	scanListPath := fmt.Sprintf("/api/teams/%s/products/%s/versions/%s/vulnerability-scan-reports", slug, pEsc, vEsc)
+
+	// Skip if an active or completed vulnerability scan report already exists for this version.
+	sCode, sResp, sErr := c.authedJSONLocked(base, http.MethodGet, scanListPath, nil)
+	if sErr != "" || sCode == http.StatusNotFound || sCode == http.StatusMethodNotAllowed {
+		return "skipped"
+	}
+	if sCode == http.StatusOK && sResp != nil {
+		if arr, ok := sResp["data"].([]any); ok {
+			for _, item := range arr {
+				rep, _ := item.(map[string]any)
+				st := oscratReportStatus(rep)
+				if st == "PENDING" || st == "IN_PROGRESS" || st == "COMPLETED" {
+					return "exists"
+				}
+			}
+		}
+	}
+
+	// Wait briefly for FILE_IMPORT_SBOM to complete when just created (usually ~1s with oscrat-jobrunner).
+	maxAttempts := 1
+	if sbomStatus == "created" {
+		maxAttempts = 10
+	}
+	completedSbomID := ""
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		code, resp, errStatus := c.authedJSONLocked(base, http.MethodGet, sbomListPath, nil)
+		if errStatus != "" || code != http.StatusOK || resp == nil {
+			break
+		}
+		if arr, ok := resp["data"].([]any); ok {
+			for _, item := range arr {
+				rep, _ := item.(map[string]any)
+				if oscratReportStatus(rep) == "COMPLETED" {
+					if id := asString(rep["id"]); id != "" {
+						completedSbomID = id
+						break
+					}
+				}
+			}
+		}
+		if completedSbomID != "" || attempt+1 >= maxAttempts {
+			break
+		}
+		time.Sleep(1 * time.Second)
+	}
+	if completedSbomID == "" {
+		return "pending_sbom"
+	}
+
+	cCode, _, cErr := c.authedJSONLocked(base, http.MethodPost, scanListPath+"/scan-sbom", map[string]any{
+		"sbomReportId": completedSbomID,
+	})
+	if cErr != "" {
+		return "error_" + cErr
+	}
+	if cCode == http.StatusOK || cCode == http.StatusCreated {
+		return "created"
+	}
+	return fmt.Sprintf("error_http_%d", cCode)
+}
+
 func (c *OscratClient) syncConfigScanReportsLocked(base, slug, productID, versionID string, scanFiles []uploadedFile) string {
 	if len(scanFiles) == 0 {
 		return ""
@@ -1779,6 +1859,7 @@ func (c *OscratClient) SyncReleaseDetailed(rel ReleaseEvidence) ReleaseSyncResul
 	res := ReleaseSyncResult{Status: "synced"}
 	res.RepositoryStatus = c.syncRepositoryLocked(base, slug, productID, versionID, rel)
 	res.SbomReportStatus = c.syncSbomReportLocked(base, slug, productID, versionID, rel, sbomCandidates)
+	res.VulnScanStatus = c.syncVulnScanReportLocked(base, slug, productID, versionID, res.SbomReportStatus)
 	res.ConfigScanStatus = c.syncConfigScanReportsLocked(base, slug, productID, versionID, rel.ConfigScanFiles)
 
 	pEsc := url.PathEscape(productID)

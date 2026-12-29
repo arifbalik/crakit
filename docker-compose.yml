@@ -87,6 +87,7 @@ volumes:
   dtrack_db_data:
   dtrack_data:
   oscrat_db_data:
+  oscrat_grype_cache:
   seaweed_data:
   gitea_db_data:
   gitea_data:
@@ -436,11 +437,14 @@ services:
       - NODE_ENV=production
       - JOBRUNNER_PORT=3001
       - JOBRUNNER_WORKSPACE_ROOT=/tmp/jobrunner-workspace
+      - GRYPE_DB_CACHE_DIR=/var/cache/grype
+      - GRYPE_CHECK_FOR_APP_UPDATE=false
     secrets:
       - oscrat_jobrunner_env
     volumes:
       - ./host/with-secrets.sh:/usr/local/bin/with-secrets.sh:ro
-    networks: [oscrat_internal]
+      - oscrat_grype_cache:/var/cache/grype
+    networks: [oscrat_internal, dtrack_egress]
 
   # ==========================================================
   # OPTIONAL PROFILE: gitea (Lightweight Git SCM + Woodpecker CI)

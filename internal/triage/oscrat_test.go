@@ -1383,3 +1383,77 @@ func TestOscratVulnerabilityEnrichmentEPSSReferencesAndRemediation(t *testing.T)
 		t.Fatalf("expected incident assetDetails to include PURL, got %v", inc["assetDetails"])
 	}
 }
+
+func TestOscratSyncReleaseTriggersVulnScanReport(t *testing.T) {
+	var scanRequests []string
+	var scanExists bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/auth/csrf":
+			writeJSON(w, 200, map[string]any{"csrfToken": "tok"})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/auth/callback/credentials":
+			http.SetCookie(w, &http.Cookie{Name: "next-auth.session-token", Value: "sess", Path: "/"})
+			writeJSON(w, 200, map[string]any{"url": "/"})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/teams/cra-lab/products":
+			writeJSON(w, 200, map[string]any{"data": []any{map[string]any{"id": "p1", "name": "demo-gw"}}})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/teams/cra-lab/products/p1/versions":
+			writeJSON(w, 200, map[string]any{"data": []any{map[string]any{"id": "v1", "version": "1.0.0"}}})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/teams/cra-lab/products/p1/versions/v1/sbom-reports":
+			writeJSON(w, 200, map[string]any{"data": []any{
+				map[string]any{"id": "sbom-1", "job": map[string]any{"status": "COMPLETED"}},
+			}})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/teams/cra-lab/products/p1/versions/v1/vulnerability-scan-reports":
+			if scanExists {
+				writeJSON(w, 200, map[string]any{"data": []any{
+					map[string]any{"id": "scan-1", "job": map[string]any{"status": "COMPLETED"}},
+				}})
+				return
+			}
+			writeJSON(w, 200, map[string]any{"data": []any{}})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/teams/cra-lab/products/p1/versions/v1/vulnerability-scan-reports/scan-sbom":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			scanRequests = append(scanRequests, asString(body["sbomReportId"]))
+			scanExists = true
+			writeJSON(w, 201, map[string]any{"data": map[string]any{"id": "scan-1"}})
+		default:
+			writeJSON(w, 200, map[string]any{"data": []any{}})
+		}
+	}))
+	defer srv.Close()
+
+	sbomPath := filepath.Join(t.TempDir(), "demo.cdx.json")
+	if err := os.WriteFile(sbomPath, []byte(`{"bomFormat":"CycloneDX","specVersion":"1.5","components":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	oc := NewOscratClient(Config{
+		OscratAPIURL:       srv.URL,
+		OscratTeamSlug:     "cra-lab",
+		OscratAuthEmail:    "admin@cra.local",
+		OscratAuthPassword: "pw",
+	})
+	rel := ReleaseEvidence{
+		Product: "demo-gw",
+		Version: "1.0.0",
+		SBOMFiles: []uploadedFile{{
+			field: "sbom",
+			name:  "demo.cdx.json",
+			path:  sbomPath,
+		}},
+	}
+	res1 := oc.SyncReleaseDetailed(rel)
+	if res1.SbomReportStatus != "exists" || res1.VulnScanStatus != "created" {
+		t.Fatalf("first sync: got sbom=%q vuln_scan=%q, want exists/created", res1.SbomReportStatus, res1.VulnScanStatus)
+	}
+	if len(scanRequests) != 1 || scanRequests[0] != "sbom-1" {
+		t.Fatalf("expected 1 scan-sbom request for sbom-1, got %v", scanRequests)
+	}
+	res2 := oc.SyncReleaseDetailed(rel)
+	if res2.VulnScanStatus != "exists" {
+		t.Fatalf("second sync should be idempotent (exists), got %q", res2.VulnScanStatus)
+	}
+	if len(scanRequests) != 1 {
+		t.Fatalf("expected no duplicate scan-sbom call, got %v", scanRequests)
+	}
+}

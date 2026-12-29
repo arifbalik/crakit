@@ -1975,6 +1975,9 @@ func newHandlerWithClient(cfg Config, store *Store, oscrat *OscratClient) http.H
 			if syncRes.SbomReportStatus != "" {
 				results["oscrat_sbom_report"] = syncRes.SbomReportStatus
 			}
+			if syncRes.VulnScanStatus != "" {
+				results["oscrat_vuln_scan"] = syncRes.VulnScanStatus
+			}
 			if syncRes.RepositoryStatus != "" {
 				results["oscrat_repository"] = syncRes.RepositoryStatus
 			}

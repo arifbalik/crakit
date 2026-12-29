@@ -2,34 +2,34 @@
 
 ## Policy
 
-Non-OSI and source-available licenses (`BSL`, `SSPL`, `ELv2`, proprietary EE images) are banned across
-all profiles. The default `core` profile uses only OSI-approved permissive and weak-copyleft licenses
-(`Apache-2.0`, `MIT`, `BSD-2-Clause`, `BSD-3-Clause`, `MPL-2.0`, `EPL-2.0`, `PostgreSQL`). Grafana
-(`AGPL-3.0`, unmodified upstream container image) is opt-in under `--profile observability` as the sole
-allowed AGPL exception. Other AGPL or GPL-heavy components (`Loki`, `MinIO`, `Forgejo`) were excluded in
-favor of permissive alternatives (`VictoriaLogs`, `SeaweedFS`, `Gitea`).
+Non-OSI and source-available licenses (`BSL`, `SSPL`, `ELv2`, proprietary EE images) are banned
+across all profiles. The default `core` profile uses only OSI-approved permissive and weak-copyleft
+licenses (`Apache-2.0`, `MIT`, `BSD-2-Clause`, `BSD-3-Clause`, `MPL-2.0`, `EPL-2.0`, `PostgreSQL`).
+Grafana (`AGPL-3.0`, unmodified upstream image) is opt-in under `--profile observability` as the sole
+AGPL exception. Other AGPL or GPL-heavy tools (`Loki`, `MinIO`, `Forgejo`) were excluded in favor of
+permissive alternatives (`VictoriaLogs`, `SeaweedFS`, `Gitea`).
 
-`crakit` delivers Compose files, a static Go binary (`Apache-2.0`), and pinned multi-arch container image
-references (every upstream and project image in `docker-compose.yml` is pinned to a verified `@sha256:`
-digest). Air-gapped sites pull and save images manually on their own connected staging PC (see
-[airgap.md](airgap.md)), avoiding publisher redistribution of Alpine or Debian GPL/LGPL image layers.
+`crakit` ships Compose files, a static Go binary (`Apache-2.0`), and digest-pinned multi-arch
+container image references. Air-gapped sites pull and save images on their own connected staging PC
+(see [airgap.md](airgap.md)) so the publisher does not redistribute Alpine or Debian GPL/LGPL layers.
 
-> Engineering reference only, not legal advice. Have legal counsel review before commercial distribution.
+> Engineering reference only, not legal advice. Have legal counsel review before commercial
+> distribution.
 
 ## Component licenses
 
 | Component | Profile | License | Notes |
-|---|---|---|---|
+| :--- | :--- | :--- | :--- |
 | Traefik (`traefik:v3.7.23`) | `core` | MIT | Static routing, no `docker.sock`, JSON logs |
-| OWASP Dependency-Track (`dependencytrack/*:5.2.3`) | `core` | Apache-2.0 | `5.2.3` with `DT_*` env vars and embedded Postgres queues; v4 upgrades require `v4-migrator:5.2.3` |
+| OWASP Dependency-Track (`dependencytrack/*:5.2.3`) | `core` | Apache-2.0 | `DT_*` env vars, embedded Postgres queues; v4 upgrades require `v4-migrator:5.2.3` |
 | OSCRAT (`UnicisTech/OSCRAT`) | `core` / `oscrat-worker` | Apache-2.0 | Pinned to `c2e4eeb` in `publish-images.yml`; Matomo off; UID `1000`; `Dockerfile.jobrunner` installs `syft` unpinned |
 | SeaweedFS (`chrislusf/seaweedfs:4.30`) | `core` | Apache-2.0 | Internal-only S3 archive with non-Admin IAM |
 | PostgreSQL (`postgres:16-alpine`) | `core` / `gitea` / `ota` | PostgreSQL License | Isolated container per app |
-| step-ca (`smallstep/step-ca:0.27.5`) | `local-ca` | Apache-2.0 | Optional dev/lab internal CA; split passwords |
+| step-ca (`smallstep/step-ca:0.27.5`) | `local-ca` | Apache-2.0 | Optional dev/lab internal CA |
 | Gitea (`gitea/gitea:1.27.3`) | `gitea` | MIT | Optional Git SCM |
-| Woodpecker Server (`woodpeckerci/woodpecker-server:v3.20.1`) | `gitea` | Apache-2.0 | Agent runs on separate host/VM via `ci-grpc` |
-| Eclipse hawkBit (`1.2.2`: `hawkbit`, `hawkbit-ui`) | `ota` | EPL-2.0 | Optional fleet OTA with OIDC support (multi-arch `amd64` and `arm64` builds) |
-| OpenBao (`openbao/openbao:2.7.4`) | `signing` | MPL-2.0 | Optional isolated Transit KMS signing server (`raft` storage, stdout audit) |
+| Woodpecker Server (`woodpeckerci/woodpecker-server:v3.20.1`) | `gitea` | Apache-2.0 | Agent runs on separate host or VM via `ci-grpc` |
+| Eclipse hawkBit (`1.2.2`: `hawkbit`, `hawkbit-ui`) | `ota` | EPL-2.0 | Optional fleet OTA with OIDC support (multi-arch `amd64` and `arm64`) |
+| OpenBao (`openbao/openbao:2.7.4`) | `signing` | MPL-2.0 | Optional isolated Transit KMS (`raft` storage, stdout audit) |
 | Prometheus (`prom/prometheus:v3.0.1`) | `observability` | Apache-2.0 | Internal-only metrics scraping |
 | Grafana (`grafana/grafana:11.5.2`) | `observability` | AGPL-3.0 | Sole AGPL exception; opt-in, unmodified upstream image |
 | VictoriaMetrics / VictoriaLogs | `observability` | Apache-2.0 | `v1.106.1` / `v1.0.0-victorialogs`; internal-only |
@@ -42,8 +42,8 @@ digest). Air-gapped sites pull and save images manually on their own connected s
 ## Explicitly banned or removed
 
 | Excluded | Reason | Replacement / status |
-|---|---|---|
-| HashiCorp Vault (>= 1.15) | BSL 1.1 (non-OSI) | OpenBao (`MPL-2.0`, opt-in `signing` profile only; core uses Docker secrets + host LUKS) |
+| :--- | :--- | :--- |
+| HashiCorp Vault (>= 1.15) | BSL 1.1 (non-OSI) | OpenBao (`MPL-2.0`, opt-in `signing` profile; core uses Docker secrets + host LUKS) |
 | Nebula | Redundant second VPN profile | Standardized on Headscale (`vpn`) |
 | ZeroTier (`ZeroTierOne`) | BSL 1.1 (core) / MPL (parts) | Headscale (BSD-3-Clause) |
 | Tailscale SaaS | Proprietary control plane (BYO only) | Headscale (BSD-3-Clause) |
@@ -53,13 +53,12 @@ digest). Air-gapped sites pull and save images manually on their own connected s
 
 ## Release checklist
 
-1. Pin published GHCR `@sha256:` digests for `crakit`, `oscrat-frontend`, and `oscrat-jobrunner` once
-   published by `.github/workflows/publish-images.yml` (all 19 upstream images in `docker-compose.yml`
-   are already digest-pinned).
-2. Generate and archive a release SPDX SBOM with `syft` (automated SBOM export helper scripts are not yet
-   included in this repository).
+1. Verify all 22 upstream and published project images in `docker-compose.yml` remain pinned to
+   `@sha256:` digests, and pin `CRAKIT_IMAGE` to its published GHCR digest for releases.
+2. Generate and archive a release SPDX SBOM with `syft` (automated SBOM export helper scripts are not
+   bundled in this repository).
 3. Verify keyless Cosign signatures on `crakit`, `oscrat-frontend` (Matomo off, UID `1000`), and
-   `oscrat-jobrunner` (pinned to `UnicisTech/OSCRAT@c2e4eeb`; keyless Cosign runs when public or opted in
-   via `sign_on_private`; upstream `Dockerfile.jobrunner` installs `syft` unpinned).
-4. Review this file whenever images or vendored configs change.
-5. Verify the manual air-gap image `docker save` / `docker load` workflow on a staging host.
+   `oscrat-jobrunner` (pinned to `UnicisTech/OSCRAT@c2e4eeb`; keyless Cosign runs on public repos or
+   when `sign_on_private` is enabled; upstream `Dockerfile.jobrunner` installs `syft` unpinned).
+4. Update this file whenever container images or vendored configs change.
+5. Verify the manual air-gap `docker save` and `docker load` workflow on a staging host.

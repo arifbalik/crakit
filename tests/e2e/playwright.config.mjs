@@ -7,7 +7,10 @@ import path from 'node:path';
 
 const domain = (process.env.CRA_DOMAIN || 'cra.local').trim();
 const hostIp = (process.env.CRA_HOST_IP || '').trim();
-const caCertPath = (process.env.CRA_CA_CERT || '').trim();
+const crakitDir = (process.env.CRAKIT_DIR || '').trim() ? path.resolve(process.env.CRAKIT_DIR.trim()) : '';
+const explicitCaCert = (process.env.CRA_CA_CERT || '').trim();
+const defaultCaCert = crakitDir ? path.join(crakitDir, 'secrets', 'tls', 'ca.crt') : '';
+const caCertPath = explicitCaCert || (defaultCaCert && fs.existsSync(defaultCaCert) ? defaultCaCert : '');
 const insecureTls = process.env.CRA_INSECURE_TLS === '1';
 const chromiumBin = (process.env.CRA_CHROMIUM_BIN || '').trim();
 
@@ -25,7 +28,7 @@ if (caCertPath && !insecureTls) {
   const certPem = fs.readFileSync(resolvedCert);
   const certHash = crypto.createHash('sha256').update(certPem).digest('hex').slice(0, 12);
   const uid = typeof process.getuid === 'function' ? process.getuid() : 'user';
-  const nssHome = path.join(os.tmpdir(), `crakit-e2e-ui-${uid}`, `nss-${certHash}`);
+  const nssHome = path.join(os.tmpdir(), `crakit-e2e-${uid}`, `nss-${certHash}`);
   const nssDb = path.join(nssHome, '.pki', 'nssdb');
   const marker = path.join(nssDb, '.imported');
 
@@ -40,12 +43,16 @@ if (caCertPath && !insecureTls) {
       );
       fs.writeFileSync(marker, `${certHash}\n`, { mode: 0o600 });
     } catch (err) {
-      throw new Error(
-        `Failed to prepare NSS trust store for CRA_CA_CERT (is certutil / libnss3-tools installed?): ${err.message}`,
-      );
+      if (explicitCaCert) {
+        throw new Error(
+          `Failed to prepare NSS trust store for CRA_CA_CERT (is certutil / libnss3-tools installed?): ${err.message}`,
+        );
+      }
     }
   }
-  launchEnv = { ...process.env, HOME: nssHome };
+  if (fs.existsSync(marker)) {
+    launchEnv = { ...process.env, HOME: nssHome };
+  }
 }
 
 const use = {
@@ -69,7 +76,7 @@ export default defineConfig({
   fullyParallel: false,
   workers: 1,
   retries: process.env.CI ? 1 : 0,
-  timeout: 90_000,
+  timeout: 120_000,
   expect: {
     timeout: 20_000,
   },
@@ -85,9 +92,35 @@ export default defineConfig({
       testMatch: /01-authelia-sso\.spec\.mjs/,
     },
     {
-      name: 'apps',
-      testMatch: /0[2-9]-.*\.spec\.mjs/,
+      name: 'core',
+      testMatch: /0[2-7]-.*\.spec\.mjs/,
       dependencies: ['authelia-sso'],
+    },
+    {
+      name: 'profile-ota',
+      testMatch: /profile-ota\.spec\.mjs/,
+      dependencies: ['authelia-sso'],
+    },
+    {
+      name: 'profile-gitea',
+      testMatch: /profile-gitea\.spec\.mjs/,
+      dependencies: ['authelia-sso'],
+    },
+    {
+      name: 'profile-gitlab',
+      testMatch: /profile-gitlab\.spec\.mjs/,
+    },
+    {
+      name: 'profile-oscrat-worker',
+      testMatch: /profile-oscrat-worker\.spec\.mjs/,
+    },
+    {
+      name: 'profile-vpn',
+      testMatch: /profile-vpn\.spec\.mjs/,
+    },
+    {
+      name: 'profile-backup',
+      testMatch: /profile-backup\.spec\.mjs/,
     },
   ],
 });

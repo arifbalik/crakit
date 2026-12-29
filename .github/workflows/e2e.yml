@@ -12,6 +12,7 @@ on:
       - internal/**
       - config/**
       - host/**
+      - tests/e2e/**
       - .github/workflows/e2e.yml
   pull_request:
     branches: [main]
@@ -23,12 +24,14 @@ on:
       - internal/**
       - config/**
       - host/**
+      - tests/e2e/**
       - .github/workflows/e2e.yml
 
 env:
   OSCRAT_REPO: arifbalik/OSCRAT
   OSCRAT_REF: 2b01c16773d38bfd982d4c1d0603e8b9ba0042de
   CRA_DOMAIN: cra.local
+  CRA_PROFILES: sso,observability
   OSCRAT_TEAM_SLUG: cra-lab
   OSCRAT_AUTH_EMAIL: admin@cra.local
   NODE_TOOL_IMAGE: node:22-bookworm-slim
@@ -93,6 +96,13 @@ jobs:
           go-version: "1.24"
           cache: false
 
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: crakit/tests/e2e/package-lock.json
+
       - name: Build and install static crakit binary
         run: |
           set -euo pipefail
@@ -116,17 +126,11 @@ jobs:
           docker pull "$oscrat_img"
           echo "OSCRAT_FRONTEND_IMAGE=$oscrat_img" >> "$GITHUB_ENV"
 
-      - name: Configure /etc/hosts for cra.local
+      - name: Configure /etc/hosts and bind Traefik to 127.0.0.1
         run: |
           set -euo pipefail
-          echo "127.0.0.1 cra.local grafana.cra.local oscrat.cra.local sbom.cra.local sbom-api.cra.local ingest.cra.local ci-grpc.cra.local" \
+          echo "127.0.0.1 ${CRA_DOMAIN} auth.${CRA_DOMAIN} grafana.${CRA_DOMAIN} oscrat.${CRA_DOMAIN} sbom.${CRA_DOMAIN} sbom-api.${CRA_DOMAIN} ingest.${CRA_DOMAIN} ci-grpc.${CRA_DOMAIN}" \
             | sudo tee -a /etc/hosts >/dev/null
-
-      - name: Run crakit setup (non-interactive)
-        run: |
-          set -euo pipefail
-          # Bind Traefik to 127.0.0.1 in CI: some ubuntu-26.04 runners bind 127.0.0.2:443 (outbound-proxy),
-          # which conflicts with wildcard 0.0.0.0:443.
           cat > docker-compose.override.yml <<'YAML'
           services:
             traefik:
@@ -134,10 +138,14 @@ jobs:
                 - "127.0.0.1:80:80"
                 - "127.0.0.1:443:443"
           YAML
-          crakit setup --non-interactive --domain "$CRA_DOMAIN" --profiles local-ca,observability
 
-          # Mask generated secret values in workflow logs without printing them.
+      - name: Run crakit setup (local-ca, sso, observability)
+        run: |
+          set -euo pipefail
+          crakit setup --non-interactive --domain "$CRA_DOMAIN" --profiles "local-ca,${CRA_PROFILES}"
+
           for f in \
+            secrets/sso-admin.pass \
             secrets/dtrack-db.pass \
             secrets/dtrack-admin.pass \
             secrets/dtrack-metrics.key \
@@ -145,118 +153,93 @@ jobs:
             secrets/oscrat-admin.pass \
             secrets/triage-webhook.secret \
             secrets/ingest.token \
-            secrets/grafana-admin.pass; do
+            secrets/grafana-admin.pass \
+            secrets/authelia-jwt.secret \
+            secrets/authelia-session.secret \
+            secrets/authelia-storage.key \
+            secrets/authelia-oidc-hmac.secret \
+            secrets/step-ca-init-password; do
             if [ -s "$f" ]; then
               val=$(tr -d '\r\n' < "$f")
               [ -n "$val" ] && printf '::add-mask::%s\n' "$val"
             fi
           done
 
-          # Verify .env matches the OSCRAT team/user bootstrapped by this workflow.
           grep -Eq "^OSCRAT_TEAM_SLUG=${OSCRAT_TEAM_SLUG}$" .env
           grep -Eq "^OSCRAT_AUTH_EMAIL=${OSCRAT_AUTH_EMAIL}$" .env
 
-      - name: Trust local step-ca root certificate
+      - name: Trust local step-ca root certificate in OS and Chromium NSS DB
         run: |
           set -euo pipefail
           test -s ./secrets/tls/ca.crt
           sudo cp ./secrets/tls/ca.crt /usr/local/share/ca-certificates/crakit-local-ca.crt
           sudo update-ca-certificates
 
-      - name: Wait for Dependency-Track and ensure automation API key is active
-        run: |
-          set -euo pipefail
-          echo "Waiting for https://sbom-api.${CRA_DOMAIN}/api/version..."
-          for i in $(seq 1 90); do
-            if curl -sfS --cacert ./secrets/tls/ca.crt "https://sbom-api.${CRA_DOMAIN}/api/version" >/dev/null 2>&1; then
-              echo "Dependency-Track API is responding."
-              break
-            fi
-            if [ "$i" -eq 90 ]; then
-              echo "ERROR: Dependency-Track API did not become ready in time." >&2
-              exit 1
-            fi
-            sleep 5
-          done
-
-          # Re-run idempotent setup if cold boot took longer than initial setup's wait window.
-          if [ ! -s secrets/dtrack-metrics.key ]; then
-            crakit bootstrap-dtrack || true
-            crakit setup --non-interactive --domain "$CRA_DOMAIN" --profiles local-ca,observability
+          if ! command -v certutil >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq libnss3-tools
           fi
-          if [ ! -s secrets/dtrack-metrics.key ]; then
-            echo "ERROR: secrets/dtrack-metrics.key is still empty after setup." >&2
-            exit 1
+          mkdir -p "$HOME/.pki/nssdb"
+          if [ ! -f "$HOME/.pki/nssdb/cert9.db" ]; then
+            certutil -d "sql:$HOME/.pki/nssdb" -N --empty-password
           fi
-          val=$(tr -d '\r\n' < secrets/dtrack-metrics.key)
-          printf '::add-mask::%s\n' "$val"
+          certutil -d "sql:$HOME/.pki/nssdb" -D -n "crakit-local-ca" 2>/dev/null || true
+          certutil -d "sql:$HOME/.pki/nssdb" -A -t "C,," -n "crakit-local-ca" -i ./secrets/tls/ca.crt
 
       - name: Cache prisma@6.7.0 CLI
-        id: prisma-cache
         uses: actions/cache@v4
         with:
           path: ~/.cache/crakit-e2e-prisma
           key: prisma-6.7.0-linux-amd64
 
-      - name: Apply OSCRAT Prisma migrations
+      - name: Ensure OSCRAT Prisma migrations, Dependency-Track API key, and core health
         run: |
           set -euo pipefail
-          echo "Waiting for oscrat-db health..."
-          for i in $(seq 1 30); do
-            if docker compose exec -T oscrat-db pg_isready -U oscrat -d oscrat >/dev/null 2>&1; then
-              break
+          if ! docker compose exec -T oscrat-db psql -U oscrat -d oscrat -tAc 'SELECT to_regclass('"'"'public."WorkerJob"'"'"')' | grep -q WorkerJob; then
+            prisma_cache="$HOME/.cache/crakit-e2e-prisma"
+            mkdir -p "$prisma_cache"
+            if [ ! -x "$prisma_cache/node_modules/.bin/prisma" ]; then
+              docker run --rm \
+                -v "${prisma_cache}:/prisma-cli" \
+                "$NODE_TOOL_IMAGE" \
+                sh -eu -c "CHECKPOINT_DISABLE=1 npm --prefix /prisma-cli install --no-save --no-audit --no-fund prisma@6.7.0 && chown -R $(id -u):$(id -g) /prisma-cli"
             fi
-            if [ "$i" -eq 30 ]; then
-              echo "ERROR: oscrat-db did not become healthy." >&2
-              exit 1
-            fi
-            sleep 2
-          done
-
-          # crakit_oscrat_internal is internal: true (no egress), so install/reuse prisma@6.7.0
-          # on the host cache dir, then run migrate deploy offline inside the internal network.
-          prisma_cache="$HOME/.cache/crakit-e2e-prisma"
-          mkdir -p "$prisma_cache"
-          if [ ! -x "$prisma_cache/node_modules/.bin/prisma" ]; then
+            prisma_dir="$(cd ../OSCRAT/packages/model/prisma && pwd)"
             docker run --rm \
-              -v "${prisma_cache}:/prisma-cli" \
+              --network crakit_oscrat_internal \
+              -v "${prisma_cache}:/prisma-cli:ro" \
+              -v "${prisma_dir}:/prisma:ro" \
+              -v "$(pwd)/secrets/oscrat-db.pass:/run/secrets/oscrat-db.pass:ro" \
               "$NODE_TOOL_IMAGE" \
-              sh -eu -c "CHECKPOINT_DISABLE=1 npm --prefix /prisma-cli install --no-save --no-audit --no-fund prisma@6.7.0 && chown -R $(id -u):$(id -g) /prisma-cli"
+              sh -eu -c '
+                pw=$(tr -d "\r\n" < /run/secrets/oscrat-db.pass)
+                export DATABASE_URL="postgresql://oscrat:${pw}@oscrat-db:5432/oscrat"
+                export CHECKPOINT_DISABLE=1
+                /prisma-cli/node_modules/.bin/prisma migrate deploy --schema=/prisma/schema.prisma
+              '
+            crakit bootstrap-oscrat
           fi
 
-          prisma_dir="$(cd ../OSCRAT/packages/model/prisma && pwd)"
-          docker run --rm \
-            --network crakit_oscrat_internal \
-            -v "${prisma_cache}:/prisma-cli:ro" \
-            -v "${prisma_dir}:/prisma:ro" \
-            -v "$(pwd)/secrets/oscrat-db.pass:/run/secrets/oscrat-db.pass:ro" \
-            "$NODE_TOOL_IMAGE" \
-            sh -eu -c '
-              pw=$(tr -d "\r\n" < /run/secrets/oscrat-db.pass)
-              export DATABASE_URL="postgresql://oscrat:${pw}@oscrat-db:5432/oscrat"
-              export CHECKPOINT_DISABLE=1
-              /prisma-cli/node_modules/.bin/prisma migrate deploy --schema=/prisma/schema.prisma
-            '
-
-      - name: Wait for core services to be healthy
-        run: |
-          set -euo pipefail
-          wait_url() {
+          wait_status() {
             local url="$1"
-            for i in $(seq 1 60); do
-              if curl -sfS --cacert ./secrets/tls/ca.crt "$url" >/dev/null 2>&1; then
-                echo "OK: $url"
+            local label="$2"
+            for i in $(seq 1 90); do
+              code=$(curl -sS --cacert ./secrets/tls/ca.crt -o /dev/null -w '%{http_code}' "$url" || echo "000")
+              if [ "$code" -ge 200 ] && [ "$code" -lt 400 ]; then
+                echo "OK: ${label} (${url}) -> HTTP ${code}"
                 return 0
               fi
               sleep 3
             done
-            echo "ERROR: timed out waiting for $url" >&2
+            echo "ERROR: timed out waiting for ${label} (${url}, last HTTP ${code})" >&2
             return 1
           }
 
-          wait_url "https://sbom-api.${CRA_DOMAIN}/api/version"
-          wait_url "https://oscrat.${CRA_DOMAIN}/api/health"
-          wait_url "https://cra.local/api/health"
+          wait_status "https://auth.${CRA_DOMAIN}/api/health" "Authelia"
+          wait_status "https://sbom-api.${CRA_DOMAIN}/api/version" "Dependency-Track API"
+          wait_status "https://sbom.${CRA_DOMAIN}/" "Dependency-Track UI"
+          wait_status "https://oscrat.${CRA_DOMAIN}/api/health" "OSCRAT"
+          wait_status "https://grafana.${CRA_DOMAIN}/" "Grafana ForwardAuth"
 
           for i in $(seq 1 30); do
             if docker compose exec -T triage-bridge /crakit health http://127.0.0.1:8090/health; then
@@ -270,1420 +253,53 @@ jobs:
             sleep 2
           done
 
-      - name: Verify OSCRAT auto-bootstrap (admin user and cra-lab team)
+          if [ ! -s secrets/dtrack-metrics.key ]; then
+            crakit bootstrap-dtrack || true
+            crakit setup --non-interactive --domain "$CRA_DOMAIN" --profiles "local-ca,${CRA_PROFILES}"
+          fi
+          test -s secrets/dtrack-metrics.key
+          val=$(tr -d '\r\n' < secrets/dtrack-metrics.key)
+          printf '::add-mask::%s\n' "$val"
+
+      - name: Install Playwright and Chromium
+        working-directory: crakit/tests/e2e
+        run: |
+          set -euo pipefail
+          npm ci
+          npx playwright install --with-deps chromium
+
+      - name: Run Playwright core E2E suite
         env:
-          OSCRAT_COOKIES: ${{ runner.temp }}/oscrat.cookies
+          CRA_DOMAIN: ${{ env.CRA_DOMAIN }}
+          CRA_PROFILES: ${{ env.CRA_PROFILES }}
+          OSCRAT_TEAM_SLUG: ${{ env.OSCRAT_TEAM_SLUG }}
+          OSCRAT_EMAIL: ${{ env.OSCRAT_AUTH_EMAIL }}
+          NODE_TOOL_IMAGE: ${{ env.NODE_TOOL_IMAGE }}
         run: |
           set -euo pipefail
-          python3 - <<'PY'
-          import http.cookiejar
-          import json
-          import os
-          import ssl
-          import sys
-          import urllib.error
-          import urllib.parse
-          import urllib.request
-
-          domain = os.environ["CRA_DOMAIN"]
-          base = f"https://oscrat.{domain}"
-          email = os.environ["OSCRAT_AUTH_EMAIL"]
-          team_slug = os.environ["OSCRAT_TEAM_SLUG"]
-          cookie_file = os.environ["OSCRAT_COOKIES"]
-
-          with open("secrets/oscrat-admin.pass", "r", encoding="utf-8") as fh:
-              password = fh.read().strip()
-
-          ctx = ssl.create_default_context(cafile="secrets/tls/ca.crt")
-          jar = http.cookiejar.MozillaCookieJar(cookie_file)
-          opener = urllib.request.build_opener(
-              urllib.request.HTTPSHandler(context=ctx),
-              urllib.request.HTTPCookieProcessor(jar),
-          )
-
-          def req_json(method, path, payload=None, form=None):
-              url = base + path
-              headers = {"Accept": "application/json"}
-              data = None
-              if payload is not None:
-                  data = json.dumps(payload).encode("utf-8")
-                  headers["Content-Type"] = "application/json"
-              elif form is not None:
-                  data = urllib.parse.urlencode(form).encode("utf-8")
-                  headers["Content-Type"] = "application/x-www-form-urlencoded"
-              req = urllib.request.Request(url, data=data, headers=headers, method=method)
-              try:
-                  with opener.open(req, timeout=20) as resp:
-                      body = resp.read().decode("utf-8", errors="replace")
-                      return resp.status, body
-              except urllib.error.HTTPError as e:
-                  body = e.read().decode("utf-8", errors="replace")
-                  return e.code, body
-
-          # 1. Authenticate via NextAuth credentials flow (user auto-bootstrapped by crakit setup)
-          code, body = req_json("GET", "/api/auth/csrf")
-          csrf_token = json.loads(body).get("csrfToken", "") if code == 200 else ""
-          if not csrf_token:
-              sys.exit(f"OSCRAT /api/auth/csrf failed: HTTP {code}: {body}")
-
-          code, body = req_json("POST", "/api/auth/callback/credentials", form={
-              "csrfToken": csrf_token,
-              "email": email,
-              "password": password,
-              "json": "true",
-          })
-          if code != 200 or "error=" in body:
-              sys.exit(f"OSCRAT credentials login failed: HTTP {code}: {body}")
-
-          code, body = req_json("GET", "/api/auth/session")
-          sess = json.loads(body) if code == 200 else {}
-          if sess.get("user", {}).get("email") != email:
-              sys.exit(f"OSCRAT session verification failed: HTTP {code}: {body}")
-          print("OSCRAT session verified for auto-bootstrapped admin:", email)
-
-          # 2. Verify team cra-lab was auto-bootstrapped by crakit setup
-          code, body = req_json("GET", "/api/teams")
-          if code != 200:
-              sys.exit(f"OSCRAT GET /api/teams failed: HTTP {code}: {body}")
-          teams = json.loads(body).get("data", [])
-          if not any(t.get("slug") == team_slug for t in teams):
-              sys.exit(f"Expected auto-bootstrapped team {team_slug!r} in {body}")
-          print("OSCRAT auto-bootstrapped team verified:", team_slug)
-
-          jar.save(ignore_discard=True, ignore_expires=True)
-          os.chmod(cookie_file, 0o600)
-          PY
-
-      - name: Smoke test 1 - crakit product add
-        env:
-          OSCRAT_COOKIES: ${{ runner.temp }}/oscrat.cookies
-        run: |
-          set -euo pipefail
-          crakit product add demo-gw --name "Demo Gateway"
-
-          python3 - <<'PY'
-          import http.cookiejar
-          import json
-          import os
-          import ssl
-          import sys
-          import urllib.request
-
-          domain = os.environ["CRA_DOMAIN"]
-          team_slug = os.environ["OSCRAT_TEAM_SLUG"]
-          cookie_file = os.environ["OSCRAT_COOKIES"]
-          ctx = ssl.create_default_context(cafile="secrets/tls/ca.crt")
-
-          # Assert DT v5 has parent project demo-gw
-          with open("secrets/dtrack-metrics.key", "r", encoding="utf-8") as fh:
-              dt_key = fh.read().strip()
-          dt_req = urllib.request.Request(
-              f"https://sbom-api.{domain}/api/v1/project?name=demo-gw",
-              headers={"X-Api-Key": dt_key, "Accept": "application/json"},
-          )
-          with urllib.request.urlopen(dt_req, context=ctx, timeout=20) as resp:
-              projects = json.loads(resp.read().decode("utf-8"))
-          if not any(p.get("name") == "demo-gw" for p in projects):
-              sys.exit(f"DT v5 missing parent project 'demo-gw': {projects}")
-          print("DT v5 parent project verified: demo-gw")
-
-          # Assert OSCRAT returns "Demo Gateway" in team cra-lab
-          jar = http.cookiejar.MozillaCookieJar(cookie_file)
-          jar.load(ignore_discard=True, ignore_expires=True)
-          opener = urllib.request.build_opener(
-              urllib.request.HTTPSHandler(context=ctx),
-              urllib.request.HTTPCookieProcessor(jar),
-          )
-          oc_req = urllib.request.Request(
-              f"https://oscrat.{domain}/api/teams/{team_slug}/products",
-              headers={"Accept": "application/json"},
-          )
-          with opener.open(oc_req, timeout=20) as resp:
-              products = json.loads(resp.read().decode("utf-8")).get("data", [])
-          if not any(p.get("name") == "Demo Gateway" for p in products):
-              sys.exit(f"OSCRAT missing product 'Demo Gateway' in team '{team_slug}': {products}")
-          print("OSCRAT product verified: Demo Gateway")
-          PY
-
-      - name: Smoke test 2 - CI release ingest (/v1/release)
-        run: |
-          set -euo pipefail
-          ingest_dir="$RUNNER_TEMP/ingest"
-          mkdir -p "$ingest_dir"
-
-          cat > "$ingest_dir/demo-gw.cdx.json" <<'JSON'
-          {
-            "bomFormat": "CycloneDX",
-            "specVersion": "1.5",
-            "version": 1,
-            "metadata": {
-              "component": {
-                "type": "firmware",
-                "name": "demo-gw",
-                "version": "1.0.0"
-              }
-            },
-            "components": [
-              {
-                "type": "library",
-                "name": "openssl",
-                "version": "3.0.13",
-                "purl": "pkg:deb/debian/openssl@3.0.13-1"
-              }
-            ]
-          }
-          JSON
-
-          # 2 MiB random bytes to exercise streaming multipart ingest
-          dd if=/dev/urandom of="$ingest_dir/demo-gw-1.0.0.raucb" bs=1M count=2 status=none
-
-          sbom_sha=$(sha256sum "$ingest_dir/demo-gw.cdx.json" | awk '{print $1}')
-          sbom_len=$(wc -c < "$ingest_dir/demo-gw.cdx.json")
-          fw_sha=$(sha256sum "$ingest_dir/demo-gw-1.0.0.raucb" | awk '{print $1}')
-          fw_len=$(wc -c < "$ingest_dir/demo-gw-1.0.0.raucb")
-
-          # Pass Authorization header via 0600 curl config file so token stays off argv
-          curl_cfg="$RUNNER_TEMP/ingest-curl.cfg"
-          install -m 0600 /dev/null "$curl_cfg"
-          printf 'header = "Authorization: Bearer %s"\n' "$(tr -d '\r\n' < secrets/ingest.token)" > "$curl_cfg"
-          trap 'rm -f "$curl_cfg"' EXIT
-
-          resp_file="$RUNNER_TEMP/ingest-resp.json"
-          http_code=$(curl -sS --cacert ./secrets/tls/ca.crt \
-            -K "$curl_cfg" \
-            -o "$resp_file" \
-            -w '%{http_code}' \
-            -X POST "https://ingest.${CRA_DOMAIN}/v1/release" \
-            -F "product=demo-gw" \
-            -F "version=1.0.0" \
-            -F "sbom=@${ingest_dir}/demo-gw.cdx.json" \
-            -F "firmware=@${ingest_dir}/demo-gw-1.0.0.raucb")
-
-          echo "Ingest HTTP $http_code: $(cat "$resp_file")"
-          test "$http_code" -eq 201
-
-          SBOM_SHA="$sbom_sha" FW_SHA="$fw_sha" RESP_FILE="$resp_file" python3 - <<'PY'
-          import json
-          import os
-          import ssl
-          import sys
-          import time
-          import urllib.request
-
-          with open(os.environ["RESP_FILE"], "r", encoding="utf-8") as fh:
-              body = json.load(fh)
-
-          hashes = body.get("sha256", {})
-          if hashes.get("demo-gw.cdx.json") != os.environ["SBOM_SHA"]:
-              sys.exit(f"SBOM sha256 mismatch: {hashes}")
-          if hashes.get("demo-gw-1.0.0.raucb") != os.environ["FW_SHA"]:
-              sys.exit(f"Firmware sha256 mismatch: {hashes}")
-
-          dt_res = body.get("results", {}).get("dtrack", "")
-          if dt_res not in ("http_200", "http_201", "http_202"):
-              sys.exit(f"Unexpected DT ingest result: {body}")
-
-          s3_res = body.get("results", {}).get("seaweedfs", {})
-          for fname in ("demo-gw.cdx.json", "demo-gw-1.0.0.raucb"):
-              if s3_res.get(fname) not in ("http_200", "http_201"):
-                  sys.exit(f"Unexpected SeaweedFS result for {fname}: {s3_res}")
-
-          domain = os.environ["CRA_DOMAIN"]
-          ctx = ssl.create_default_context(cafile="secrets/tls/ca.crt")
-          with open("secrets/dtrack-metrics.key", "r", encoding="utf-8") as fh:
-              dt_key = fh.read().strip()
-
-          found = False
-          for _ in range(20):
-              req = urllib.request.Request(
-                  f"https://sbom-api.{domain}/api/v1/project?name=demo-gw",
-                  headers={"X-Api-Key": dt_key, "Accept": "application/json"},
-              )
-              with urllib.request.urlopen(req, context=ctx, timeout=20) as resp:
-                  projects = json.loads(resp.read().decode("utf-8"))
-              if any(p.get("name") == "demo-gw" and p.get("version") == "1.0.0" for p in projects):
-                  found = True
-                  break
-              time.sleep(2)
-          if not found:
-              sys.exit("DT v5 /api/v1/project does not contain demo-gw version 1.0.0")
-          print("Release ingest sha256, SeaweedFS PUT status, and DT v5 project 1.0.0 verified.")
-          PY
-
-          # Verify SeaweedFS S3 object readback and SHA-256 integrity inside crakit_archive_internal.
-          # Note: SeaweedFS 4.30 logs "Failed to load IAM configuration: no signing key found for STS service"
-          # on startup when using static -s3.config without STS; this is benign (seaweedfs#13367, fixed in
-          # upstream PR #13368; 4.30 has no --disable-sts flag).
-          s3_bucket=$(awk -F= '/^S3_BUCKET=/{gsub(/^["'\'']|["'\'']$/, "", $2); print $2; exit}' .env || true)
-          s3_bucket="${s3_bucket:-cra-evidence}"
-
-          docker run --rm -i \
-            --network crakit_archive_internal \
-            -e S3_BUCKET="$s3_bucket" \
-            -e SBOM_SHA="$sbom_sha" \
-            -e SBOM_LEN="$sbom_len" \
-            -e FW_SHA="$fw_sha" \
-            -e FW_LEN="$fw_len" \
-            -v "$(pwd)/secrets/seaweed-s3.json:/run/secrets/seaweed-s3.json:ro" \
-            "$NODE_TOOL_IMAGE" \
-            node --input-type=module - <<'NODE'
-          import crypto from "node:crypto";
-          import fs from "node:fs";
-
-          const cfg = JSON.parse(fs.readFileSync("/run/secrets/seaweed-s3.json", "utf8"));
-          const ident = (cfg.identities || []).find((i) => i.name === "cra-archive") || (cfg.identities || [])[0];
-          const cred = ident?.credentials?.[0];
-          if (!cred?.accessKey || !cred?.secretKey) {
-            throw new Error("Missing cra-archive credentials in seaweed-s3.json");
-          }
-
-          const bucket = process.env.S3_BUCKET || "cra-evidence";
-          const host = "seaweedfs:8333";
-          const emptyHash = crypto.createHash("sha256").update("").digest("hex");
-
-          const sha256Hex = (buf) => crypto.createHash("sha256").update(buf).digest("hex");
-          const hmac = (key, msg) => crypto.createHmac("sha256", key).update(msg, "utf8").digest();
-
-          async function getAndVerify(name, expectedSha, expectedLen) {
-            const objPath = `/${bucket}/demo-gw/v1.0.0/${name}`;
-            const now = new Date();
-            const amzDate = now.toISOString().replace(/[-:]/g, "").replace(/\.\d{3}Z$/, "Z");
-            const dateStamp = amzDate.slice(0, 8);
-            const canonHdrs = `host:${host}\nx-amz-content-sha256:${emptyHash}\nx-amz-date:${amzDate}\n`;
-            const signedHdrs = "host;x-amz-content-sha256;x-amz-date";
-            const canonReq = `GET\n${objPath}\n\n${canonHdrs}\n${signedHdrs}\n${emptyHash}`;
-            const scope = `${dateStamp}/us-east-1/s3/aws4_request`;
-            const sts = `AWS4-HMAC-SHA256\n${amzDate}\n${scope}\n${sha256Hex(canonReq)}`;
-            const kDate = hmac("AWS4" + cred.secretKey, dateStamp);
-            const kRegion = hmac(kDate, "us-east-1");
-            const kService = hmac(kRegion, "s3");
-            const kSigning = hmac(kService, "aws4_request");
-            const sig = crypto.createHmac("sha256", kSigning).update(sts, "utf8").digest("hex");
-
-            const resp = await fetch(`http://${host}${objPath}`, {
-              method: "GET",
-              headers: {
-                "x-amz-date": amzDate,
-                "x-amz-content-sha256": emptyHash,
-                Authorization: `AWS4-HMAC-SHA256 Credential=${cred.accessKey}/${scope}, SignedHeaders=${signedHdrs}, Signature=${sig}`,
-              },
-            });
-            if (resp.status !== 200) {
-              throw new Error(`SeaweedFS GET ${objPath} expected 200, got ${resp.status}: ${await resp.text()}`);
-            }
-            const buf = Buffer.from(await resp.arrayBuffer());
-            const gotSha = sha256Hex(buf);
-            if (buf.length !== expectedLen) {
-              throw new Error(`SeaweedFS ${name} size mismatch: got ${buf.length}, want ${expectedLen}`);
-            }
-            if (gotSha !== expectedSha) {
-              throw new Error(`SeaweedFS ${name} sha256 mismatch: got ${gotSha}, want ${expectedSha}`);
-            }
-            console.log(`SeaweedFS SigV4 GET verified: ${objPath} (${buf.length} bytes, sha256 match)`);
-          }
-
-          await getAndVerify("demo-gw.cdx.json", process.env.SBOM_SHA, Number(process.env.SBOM_LEN));
-          await getAndVerify("demo-gw-1.0.0.raucb", process.env.FW_SHA, Number(process.env.FW_LEN));
-          NODE
-
-      - name: Smoke test 3 - Real DT v5.2.3 webhook delivery to triage-bridge and OSCRAT
-        env:
-          OSCRAT_COOKIES: ${{ runner.temp }}/oscrat.cookies
-        run: |
-          set -euo pipefail
-          # 1. Create an internal vulnerability in DT v5.2.3 matching demo-gw@1.0.0's openssl PURL and trigger
-          #    manual analysis so dtrack-apiserver itself resolves CRAKIT_TRIAGE_WEBHOOK_SECRET, renders its
-          #    default webhook template, authenticates via X-Triage-Token, and POSTs to triage-bridge.
-          python3 - <<'PY'
-          import json
-          import os
-          import ssl
-          import sys
-          import time
-          import urllib.error
-          import urllib.parse
-          import urllib.request
-
-          domain = os.environ["CRA_DOMAIN"]
-          base = f"https://sbom-api.{domain}"
-          ctx = ssl.create_default_context(cafile="secrets/tls/ca.crt")
-
-          with open("secrets/dtrack-admin.pass", "r", encoding="utf-8") as fh:
-              admin_pw = fh.read().strip()
-          with open("secrets/triage-webhook.secret", "r", encoding="utf-8") as fh:
-              raw_webhook_secret = fh.read().strip()
-
-          login_data = urllib.parse.urlencode({"username": "admin", "password": admin_pw}).encode("utf-8")
-          lreq = urllib.request.Request(
-              f"{base}/api/v1/user/login",
-              data=login_data,
-              headers={"Content-Type": "application/x-www-form-urlencoded"},
-              method="POST",
-          )
-          with urllib.request.urlopen(lreq, context=ctx, timeout=20) as resp:
-              jwt = resp.read().decode("utf-8").strip()
-
-          def dt_req(method, path, payload=None):
-              headers = {"Authorization": f"Bearer {jwt}", "Accept": "application/json"}
-              data = None
-              if payload is not None:
-                  data = json.dumps(payload).encode("utf-8")
-                  headers["Content-Type"] = "application/json"
-              elif method == "POST":
-                  data = b""
-              req = urllib.request.Request(base + path, data=data, headers=headers, method=method)
-              try:
-                  with urllib.request.urlopen(req, context=ctx, timeout=30) as resp:
-                      body = resp.read().decode("utf-8", errors="replace")
-                      return resp.status, body
-              except urllib.error.HTTPError as e:
-                  return e.code, e.read().decode("utf-8", errors="replace")
-
-          # Verify provisioned webhook rule references Secret Manager entry (not raw token).
-          code, body = dt_req("GET", "/api/v1/notification/rule")
-          if code != 200:
-              sys.exit(f"DT GET /api/v1/notification/rule failed: HTTP {code}: {body}")
-          rules = json.loads(body)
-          rule = next((r for r in rules if r.get("name") == "crakit-triage-bridge"), None)
-          if not rule:
-              sys.exit(f"DT missing crakit-triage-bridge notification rule: {rules}")
-          if not rule.get("enabled") or "NEW_VULNERABILITY" not in (rule.get("notifyOn") or []):
-              sys.exit(f"DT crakit-triage-bridge rule misconfigured: {rule}")
-          pub_cfg_raw = rule.get("publisherConfig") or ""
-          if "CRAKIT_TRIAGE_WEBHOOK_SECRET" not in pub_cfg_raw or raw_webhook_secret in pub_cfg_raw:
-              sys.exit("DT webhook publisherConfig must reference CRAKIT_TRIAGE_WEBHOOK_SECRET without raw secret")
-          print("DT webhook rule verified: crakit-triage-bridge")
-
-          # Locate demo-gw@1.0.0 project UUID and wait for BOM component import to settle.
-          code, body = dt_req("GET", "/api/v1/project?name=demo-gw")
-          if code != 200:
-              sys.exit(f"DT GET /api/v1/project failed: HTTP {code}: {body}")
-          proj = next(
-              (p for p in json.loads(body) if p.get("name") == "demo-gw" and p.get("version") == "1.0.0"),
-              None,
-          )
-          if not proj or not proj.get("uuid"):
-              sys.exit(f"DT missing project demo-gw@1.0.0: {body}")
-          proj_uuid = proj["uuid"]
-
-          comp_ready = False
-          for _ in range(30):
-              code, body = dt_req("GET", f"/api/v1/component/project/{proj_uuid}")
-              if code == 200:
-                  comps = json.loads(body)
-                  if any(c.get("purl") == "pkg:deb/debian/openssl@3.0.13-1" for c in comps):
-                      comp_ready = True
-                      break
-              time.sleep(2)
-          if not comp_ready:
-              sys.exit(f"DT component pkg:deb/debian/openssl@3.0.13-1 not found on demo-gw@1.0.0 ({proj_uuid})")
-          print("DT component verified on demo-gw@1.0.0:", proj_uuid)
-
-          # Create internal vulnerability with PURL affectedComponents so InternalVulnAnalyzer reports a new finding
-          # and ReconcileVulnAnalysisResultsActivity emits GROUP_NEW_VULNERABILITY.
-          code, body = dt_req("PUT", "/api/v1/vulnerability", payload={
-              "vulnId": "CVE-2026-99001",
-              "title": "E2E Internal OpenSSL Vulnerability",
-              "description": "Synthetic internal vulnerability to verify live DT v5.2.3 webhook delivery.",
-              "cvssV3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
-              "cwes": [787],
-              "affectedComponents": [
-                  {
-                      "identityType": "PURL",
-                      "identity": "pkg:deb/debian/openssl@3.0.13-1",
-                      "versionType": "EXACT",
-                  }
-              ],
-          })
-          if code not in (200, 201):
-              sys.exit(f"DT PUT /api/v1/vulnerability failed: HTTP {code}: {body}")
-          print("Created DT internal vulnerability: CVE-2026-99001")
-
-          # Trigger project vulnerability analysis and wait for DexEngine workflow completion.
-          token = ""
-          for _ in range(15):
-              code, body = dt_req("POST", f"/api/v1/finding/project/{proj_uuid}/analyze")
-              if code == 200:
-                  token = json.loads(body).get("token", "")
-                  break
-              if code == 409:
-                  time.sleep(2)
-                  continue
-              sys.exit(f"DT POST /api/v1/finding/project/{proj_uuid}/analyze failed: HTTP {code}: {body}")
-          if not token:
-              sys.exit("DT analyze did not return a workflow token")
-          print("Triggered DT analysis workflow:", token)
-
-          finished = False
-          for _ in range(45):
-              code, body = dt_req("GET", f"/api/v1/event/token/{token}")
-              if code == 200 and json.loads(body).get("processing") is False:
-                  finished = True
-                  break
-              time.sleep(2)
-          if not finished:
-              sys.exit(f"DT analysis token {token} still processing after timeout")
-
-          code, body = dt_req("GET", f"/api/v1/finding/project/{proj_uuid}")
-          if code != 200:
-              sys.exit(f"DT GET /api/v1/finding/project/{proj_uuid} failed: HTTP {code}: {body}")
-          findings = json.loads(body)
-          matched = [
-              f for f in findings
-              if (f.get("vulnerability") or {}).get("vulnId") == "CVE-2026-99001"
-              and (f.get("attribution") or {}).get("analyzerIdentity") == "internal"
-          ]
-          if not matched:
-              sys.exit(f"DT findings missing CVE-2026-99001 from internal analyzer: {findings}")
-          print("DT finding verified: CVE-2026-99001 (analyzerIdentity=internal)")
-          PY
-
-          # 2. Wait for dtrack-apiserver's NotificationOutboxRelay + WebhookNotificationPublisher to deliver
-          #    CVE-2026-99001 to triage-bridge and for triage-bridge to forward it to OSCRAT.
-          docker run --rm -i \
-            -v crakit_triage_data:/data:ro \
-            "$NODE_TOOL_IMAGE" \
-            node --input-type=module - <<'NODE'
-          import fs from "node:fs";
-
-          let lastState = "missing";
-          for (let attempt = 1; attempt <= 30; attempt++) {
-            if (fs.existsSync("/data/state.json")) {
-              try {
-                lastState = fs.readFileSync("/data/state.json", "utf8");
-                const list = JSON.parse(lastState);
-                const ev = list.find(
-                  (e) => e.cve === "CVE-2026-99001" && e.product === "demo-gw" && e.version === "1.0.0"
-                );
-                if (ev) {
-                  if (ev.source !== "dependency-track") {
-                    throw new Error(`Unexpected source for real DT event: ${JSON.stringify(ev)}`);
-                  }
-                  if (ev.forward_status === "oscrat_created") {
-                    console.log("Live DT v5.2.3 webhook recorded and forwarded by triage-bridge:", ev.event_id);
-                    process.exit(0);
-                  }
-                  if (ev.forward_status && ev.forward_status !== "pending_retry") {
-                    throw new Error(`Unexpected forward_status for real DT event: ${JSON.stringify(ev)}`);
-                  }
-                }
-              } catch (err) {
-                if (err instanceof SyntaxError) {
-                  // Ignore transient parse error and retry.
-                } else {
-                  throw err;
-                }
-              }
-            }
-            await new Promise((r) => setTimeout(r, 2000));
-          }
-          console.error("Last triage-bridge state.json:", lastState);
-          throw new Error("Timed out waiting for live DT v5.2.3 webhook CVE-2026-99001 in triage-bridge");
-          NODE
-
-          # 3. Verify OSCRAT API lists the real DT-delivered vulnerability under Demo Gateway 1.0.0.
-          python3 - <<'PY'
-          import http.cookiejar
-          import json
-          import os
-          import ssl
-          import sys
-          import urllib.request
-
-          domain = os.environ["CRA_DOMAIN"]
-          team_slug = os.environ["OSCRAT_TEAM_SLUG"]
-          cookie_file = os.environ["OSCRAT_COOKIES"]
-
-          ctx = ssl.create_default_context(cafile="secrets/tls/ca.crt")
-          jar = http.cookiejar.MozillaCookieJar(cookie_file)
-          jar.load(ignore_discard=True, ignore_expires=True)
-          opener = urllib.request.build_opener(
-              urllib.request.HTTPSHandler(context=ctx),
-              urllib.request.HTTPCookieProcessor(jar),
-          )
-
-          def get_json(path):
-              req = urllib.request.Request(
-                  f"https://oscrat.{domain}{path}",
-                  headers={"Accept": "application/json"},
-              )
-              with opener.open(req, timeout=20) as resp:
-                  return json.loads(resp.read().decode("utf-8"))
-
-          products = get_json(f"/api/teams/{team_slug}/products").get("data", [])
-          prod = next((p for p in products if p.get("name") == "Demo Gateway"), None)
-          if not prod:
-              sys.exit(f"OSCRAT product 'Demo Gateway' not found: {products}")
-
-          versions = get_json(f"/api/teams/{team_slug}/products/{prod['id']}/versions").get("data", [])
-          ver = next((v for v in versions if v.get("version") == "1.0.0"), None)
-          if not ver:
-              sys.exit(f"OSCRAT version '1.0.0' not found for Demo Gateway: {versions}")
-
-          vulns = get_json(
-              f"/api/teams/{team_slug}/products/{prod['id']}/versions/{ver['id']}/vulnerabilities"
-          ).get("data", [])
-          if not any(v.get("cve") == "CVE-2026-99001" or v.get("name") == "CVE-2026-99001" for v in vulns):
-              sys.exit(f"OSCRAT missing live DT CVE-2026-99001 for Demo Gateway 1.0.0: {vulns}")
-          print("OSCRAT live DT vulnerability verified: CVE-2026-99001")
-          PY
-
-          # 4. Synthetic HMAC X-Webhook-Signature edge-case test for GROUP_NEW_VULNERABLE_DEPENDENCY
-          #    (multi-CVE fan-out + KEV Art. 14 deadline draft creation, also populating /deadlines).
-          docker run --rm -i \
-            --network crakit_triage_internal \
-            -v "$(pwd)/secrets/triage-webhook.secret:/run/secrets/triage-webhook.secret:ro" \
-            "$NODE_TOOL_IMAGE" \
-            node --input-type=module - <<'NODE'
-          import crypto from "node:crypto";
-          import fs from "node:fs";
-
-          const secret = fs.readFileSync("/run/secrets/triage-webhook.secret", "utf8").trim();
-          const nowIso = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
-
-          const depPayload = JSON.stringify({
-            notification: {
-              level: "LEVEL_INFORMATIONAL",
-              scope: "SCOPE_PORTFOLIO",
-              group: "GROUP_NEW_VULNERABLE_DEPENDENCY",
-              timestamp: nowIso,
-              title: "Vulnerable Dependency Introduced",
-              content: "Vulnerable component libcurl 8.4.0 introduced with 2 CVEs",
-              subject: {
-                component: {
-                  uuid: "44444444-4444-4444-8444-444444444444",
-                  name: "libcurl",
-                  version: "8.4.0",
-                  purl: "pkg:deb/debian/libcurl4@8.4.0-1",
-                },
-                project: {
-                  uuid: "22222222-2222-4222-8222-222222222222",
-                  name: "demo-gw",
-                  version: "1.0.0",
-                },
-                vulnerabilities: [
-                  {
-                    uuid: "55555555-5555-4555-8555-555555555551",
-                    vulnId: "CVE-2025-90002",
-                    source: "NVD",
-                    cvssv3: 8.8,
-                    severity: "HIGH",
-                    isKev: true,
-                  },
-                  {
-                    uuid: "55555555-5555-4555-8555-555555555552",
-                    vulnId: "CVE-2025-90003",
-                    source: "NVD",
-                    cvssv3: 5.3,
-                    severity: "MEDIUM",
-                    isKev: false,
-                  },
-                ],
-              },
-            },
-          });
-
-          const sig = "sha256=" + crypto.createHmac("sha256", secret).update(depPayload, "utf8").digest("hex");
-          const depResp = await fetch("http://triage-bridge:8090/webhook/dtrack", {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              "X-Webhook-Signature": sig,
-            },
-            body: depPayload,
-          });
-          const depBody = await depResp.text();
-          if (depResp.status !== 201) {
-            throw new Error(`Vulnerable dependency webhook expected 201, got ${depResp.status}: ${depBody}`);
-          }
-          const depJson = JSON.parse(depBody);
-          if (depJson.accepted_count !== 2 || depJson.draft_created !== true || depJson.forward_status !== "oscrat_created") {
-            throw new Error(`Unexpected GROUP_NEW_VULNERABLE_DEPENDENCY response: ${depBody}`);
-          }
-          console.log("HMAC GROUP_NEW_VULNERABLE_DEPENDENCY verified, accepted_count:", depJson.accepted_count);
-
-          const dlResp = await fetch("http://triage-bridge:8090/deadlines", {
-            headers: { "X-Triage-Token": secret },
-          });
-          const dlBody = await dlResp.text();
-          if (dlResp.status !== 200) {
-            throw new Error(`GET /deadlines expected 200, got ${dlResp.status}: ${dlBody}`);
-          }
-          const incidents = JSON.parse(dlBody).incidents || [];
-          if (!incidents.some((inc) => inc.cve === "CVE-2025-90002")) {
-            throw new Error(`Expected CVE-2025-90002 in /deadlines, got: ${dlBody}`);
-          }
-          console.log("GET /deadlines verified, incident count:", incidents.length);
-          NODE
-
-      - name: Smoke test 4 - crakit-exporter metrics
-        run: |
-          set -euo pipefail
-          # Trigger a DT portfolio metrics refresh so /api/v1/metrics/portfolio/current is populated.
-          python3 - <<'PY'
-          import os
-          import ssl
-          import urllib.parse
-          import urllib.request
-
-          domain = os.environ["CRA_DOMAIN"]
-          ctx = ssl.create_default_context(cafile="secrets/tls/ca.crt")
-          with open("secrets/dtrack-admin.pass", "r", encoding="utf-8") as fh:
-              pw = fh.read().strip()
-          login_data = urllib.parse.urlencode({"username": "admin", "password": pw}).encode("utf-8")
-          lreq = urllib.request.Request(
-              f"https://sbom-api.{domain}/api/v1/user/login",
-              data=login_data,
-              headers={"Content-Type": "application/x-www-form-urlencoded"},
-              method="POST",
-          )
-          with urllib.request.urlopen(lreq, context=ctx, timeout=20) as resp:
-              jwt = resp.read().decode("utf-8").strip()
-          rreq = urllib.request.Request(
-              f"https://sbom-api.{domain}/api/v1/metrics/portfolio/refresh",
-              headers={"Authorization": f"Bearer {jwt}"},
-              method="GET",
-          )
-          try:
-              with urllib.request.urlopen(rreq, context=ctx, timeout=20) as resp:
-                  print("Triggered DT portfolio metrics refresh: HTTP", resp.status)
-          except Exception as exc:
-              print("WARN: portfolio metrics refresh returned:", exc)
-          PY
-
-          docker run --rm -i \
-            --network crakit_obs_internal \
-            "$NODE_TOOL_IMAGE" \
-            node --input-type=module - <<'NODE'
-          const required = [
-            /^cra_dtrack_projects_total\s+[1-9][0-9]*/m,
-            /^cra_triage_incidents_total\s+[1-9][0-9]*/m,
-            /^cra_service_up\{service="dtrack-api"\}\s+1$/m,
-          ];
-
-          let lastBody = "";
-          for (let attempt = 1; attempt <= 20; attempt++) {
-            const resp = await fetch("http://crakit-exporter:9108/metrics");
-            if (resp.status !== 200) {
-              throw new Error(`crakit-exporter /metrics expected 200, got ${resp.status}`);
-            }
-            lastBody = await resp.text();
-            if (required.every((re) => re.test(lastBody))) {
-              console.log("crakit-exporter metrics verified on attempt", attempt);
-              process.exit(0);
-            }
-            await new Promise((r) => setTimeout(r, 3000));
-          }
-
-          console.error(lastBody);
-          throw new Error("crakit-exporter /metrics missing expected series");
-          NODE
-
-      - name: Smoke test 5 - Prometheus scrape and Grafana live queries
-        run: |
-          set -euo pipefail
-          # 1. Verify Prometheus inside crakit_obs_internal scraped live non-empty samples (scrape_interval=30s).
-          docker run --rm -i \
-            --network crakit_obs_internal \
-            "$NODE_TOOL_IMAGE" \
-            node --input-type=module - <<'NODE'
-          const checks = [
-            { expr: "cra_dtrack_projects_total", pred: (v) => v >= 1 },
-            { expr: "cra_triage_incidents_total", pred: (v) => v >= 1 },
-            { expr: 'cra_service_up{service="dtrack-api"}', pred: (v) => v === 1 },
-          ];
-
-          let lastSnapshot = {};
-          for (let attempt = 1; attempt <= 24; attempt++) {
-            let allOk = true;
-            const snapshot = {};
-            for (const chk of checks) {
-              const url = `http://prometheus:9090/api/v1/query?query=${encodeURIComponent(chk.expr)}`;
-              const resp = await fetch(url);
-              if (resp.status !== 200) {
-                allOk = false;
-                snapshot[chk.expr] = `http_${resp.status}`;
-                continue;
-              }
-              const data = await resp.json();
-              const res = data?.data?.result || [];
-              if (data.status !== "success" || res.length === 0) {
-                allOk = false;
-                snapshot[chk.expr] = "empty";
-                continue;
-              }
-              const val = Number(res[0].value?.[1]);
-              snapshot[chk.expr] = val;
-              if (!Number.isFinite(val) || !chk.pred(val)) {
-                allOk = false;
-              }
-            }
-            lastSnapshot = snapshot;
-            if (allOk) {
-              console.log("Prometheus live queries verified on attempt", attempt, JSON.stringify(snapshot));
-              process.exit(0);
-            }
-            await new Promise((r) => setTimeout(r, 5000));
-          }
-
-          try {
-            const tResp = await fetch("http://prometheus:9090/api/v1/targets");
-            console.error("Prometheus targets:", await tResp.text());
-          } catch {}
-          throw new Error(`Prometheus missing live samples: ${JSON.stringify(lastSnapshot)}`);
-          NODE
-
-          # 2. Verify Grafana provisioned dashboard, Prometheus datasource, and authenticated /api/ds/query.
-          python3 - <<'PY'
-          import base64
-          import json
-          import os
-          import ssl
-          import sys
-          import urllib.error
-          import urllib.request
-
-          domain = os.environ["CRA_DOMAIN"]
-          base = f"https://{domain}"
-          ctx = ssl.create_default_context(cafile="secrets/tls/ca.crt")
-          with open("secrets/grafana-admin.pass", "r", encoding="utf-8") as fh:
-              pw = fh.read().strip()
-          auth = "Basic " + base64.b64encode(f"admin:{pw}".encode("utf-8")).decode("ascii")
-
-          def gf_req(method, path, payload=None):
-              headers = {"Authorization": auth, "Accept": "application/json"}
-              data = None
-              if payload is not None:
-                  data = json.dumps(payload).encode("utf-8")
-                  headers["Content-Type"] = "application/json"
-              req = urllib.request.Request(base + path, data=data, headers=headers, method=method)
-              try:
-                  with urllib.request.urlopen(req, context=ctx, timeout=20) as resp:
-                      return resp.status, json.loads(resp.read().decode("utf-8"))
-              except urllib.error.HTTPError as e:
-                  sys.exit(f"Grafana {method} {path} failed: HTTP {e.code}: {e.read().decode('utf-8', errors='replace')}")
-
-          code, dash_resp = gf_req("GET", "/api/dashboards/uid/crakit-overview")
-          dash = dash_resp.get("dashboard") or {}
-          if code != 200 or dash.get("uid") != "crakit-overview" or not dash.get("panels"):
-              sys.exit(f"Grafana provisioned dashboard crakit-overview invalid: {dash_resp}")
-          print("Grafana provisioned dashboard verified:", dash.get("title"), f"({len(dash['panels'])} panels)")
-
-          code, ds_resp = gf_req("GET", "/api/datasources/uid/Prometheus")
-          if code != 200 or ds_resp.get("type") != "prometheus":
-              sys.exit(f"Grafana Prometheus datasource invalid: {ds_resp}")
-          print("Grafana provisioned datasource verified: Prometheus")
-
-          code, q_resp = gf_req("POST", "/api/ds/query", payload={
-              "from": "now-15m",
-              "to": "now",
-              "queries": [
-                  {
-                      "refId": "A",
-                      "datasource": {"type": "prometheus", "uid": "Prometheus"},
-                      "expr": "cra_dtrack_projects_total",
-                      "instant": True,
-                      "range": False,
-                  },
-                  {
-                      "refId": "B",
-                      "datasource": {"type": "prometheus", "uid": "Prometheus"},
-                      "expr": "cra_triage_incidents_total",
-                      "instant": True,
-                      "range": False,
-                  },
-                  {
-                      "refId": "C",
-                      "datasource": {"type": "prometheus", "uid": "Prometheus"},
-                      "expr": 'cra_service_up{service="dtrack-api"}',
-                      "instant": True,
-                      "range": False,
-                  },
-              ],
-          })
-          results = q_resp.get("results") or {}
-          checks = {
-              "A": ("cra_dtrack_projects_total", lambda v: v >= 1),
-              "B": ("cra_triage_incidents_total", lambda v: v >= 1),
-              "C": ('cra_service_up{service="dtrack-api"}', lambda v: v == 1),
-          }
-          values = {}
-          for ref_id, (label, pred) in checks.items():
-              entry = results.get(ref_id) or {}
-              if entry.get("error"):
-                  sys.exit(f"Grafana /api/ds/query error for {label}: {entry}")
-              frames = entry.get("frames") or []
-              if not frames:
-                  sys.exit(f"Grafana /api/ds/query returned no frames for {label}: {q_resp}")
-              fields = (frames[0].get("schema") or {}).get("fields") or []
-              col_values = (frames[0].get("data") or {}).get("values") or []
-              num_idx = next((i for i, f in enumerate(fields) if f.get("type") == "number"), None)
-              if num_idx is None or num_idx >= len(col_values) or not col_values[num_idx]:
-                  sys.exit(f"Grafana /api/ds/query missing numeric values for {label}: {frames[0]}")
-              val = float(col_values[num_idx][-1])
-              values[label] = val
-              if not pred(val):
-                  sys.exit(f"Grafana /api/ds/query unexpected value for {label}: {val} ({q_resp})")
-          print("Grafana authenticated /api/ds/query live series verified:", json.dumps(values))
-          PY
-
-      - name: Smoke test 6 - Negative security and resilience checks
-        env:
-          OSCRAT_COOKIES: ${{ runner.temp }}/oscrat.cookies
-        run: |
-          set -euo pipefail
-          neg_dir="$RUNNER_TEMP/neg-e2e"
-          alert_dir="$RUNNER_TEMP/alert-sink"
-          curl_cfg="$RUNNER_TEMP/neg-curl.cfg"
-          mkdir -p "$neg_dir" "$alert_dir"
-
-          restore_override() {
-            cat > docker-compose.override.yml <<'YAML'
-          services:
-            traefik:
-              ports: !override
-                - "127.0.0.1:80:80"
-                - "127.0.0.1:443:443"
-          YAML
-          }
-
-          cleanup() {
-            rm -f "$curl_cfg"
-            docker rm -f crakit-e2e-alert-sink >/dev/null 2>&1 || true
-            restore_override
-            rm -f ./secrets/ingest-tokens.test
-            docker compose start oscrat-frontend >/dev/null 2>&1 || true
-          }
-          trap cleanup EXIT
-
-          # 1. Start local alert webhook receiver on crakit_triage_internal.
-          docker run -d --rm \
-            --name crakit-e2e-alert-sink \
-            --network crakit_triage_internal \
-            -v "${alert_dir}:/out" \
-            "$NODE_TOOL_IMAGE" \
-            node --input-type=module -e '
-              import fs from "node:fs";
-              import http from "node:http";
-              const srv = http.createServer((req, res) => {
-                if (req.method === "GET" && req.url === "/health") {
-                  res.writeHead(200);
-                  res.end("ok");
-                  return;
-                }
-                if (req.method === "POST" && req.url === "/alert") {
-                  const chunks = [];
-                  req.on("data", (c) => chunks.push(c));
-                  req.on("end", () => {
-                    const body = Buffer.concat(chunks);
-                    fs.writeFileSync("/out/alert.json.tmp", body);
-                    fs.renameSync("/out/alert.json.tmp", "/out/alert.json");
-                    res.writeHead(200, { "Content-Type": "application/json" });
-                    res.end("{\"ok\":true}");
-                  });
-                  return;
-                }
-                res.writeHead(404);
-                res.end("not found");
-              });
-              srv.listen(8099, "0.0.0.0");
-            ' >/dev/null
-
-          for i in $(seq 1 20); do
-            if docker exec crakit-e2e-alert-sink node -e 'fetch("http://127.0.0.1:8099/health").then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))'; then
-              echo "OK: crakit-e2e-alert-sink /health"
-              break
-            fi
-            if [ "$i" -eq 20 ]; then
-              echo "ERROR: crakit-e2e-alert-sink did not become ready" >&2
-              exit 1
-            fi
-            sleep 1
-          done
-
-          # 2. Configure per-product INGEST_TOKENS_FILE and ALERT_WEBHOOK_URL on triage-bridge.
-          tok_demo_gw=$(openssl rand -hex 24)
-          tok_other_gw=$(openssl rand -hex 24)
-          printf '::add-mask::%s\n' "$tok_demo_gw"
-          printf '::add-mask::%s\n' "$tok_other_gw"
-          install -m 0600 /dev/null ./secrets/ingest-tokens.test
-          printf 'demo-gw=%s\nother-gw=%s\n' "$tok_demo_gw" "$tok_other_gw" > ./secrets/ingest-tokens.test
-          chmod 0444 ./secrets/ingest-tokens.test
-
-          cat > docker-compose.override.yml <<'YAML'
-          secrets:
-            e2e_ingest_tokens:
-              file: ./secrets/ingest-tokens.test
-          services:
-            traefik:
-              ports: !override
-                - "127.0.0.1:80:80"
-                - "127.0.0.1:443:443"
-            triage-bridge:
-              environment:
-                - INGEST_TOKENS_FILE=/run/secrets/e2e_ingest_tokens
-                - ALERT_WEBHOOK_URL=http://crakit-e2e-alert-sink:8099/alert
-              secrets:
-                - e2e_ingest_tokens
-          YAML
-
-          docker compose up -d --no-deps triage-bridge
-          for i in $(seq 1 30); do
-            if docker compose exec -T triage-bridge /crakit health http://127.0.0.1:8090/health; then
-              echo "OK: triage-bridge reloaded with INGEST_TOKENS_FILE and ALERT_WEBHOOK_URL"
-              break
-            fi
-            if [ "$i" -eq 30 ]; then
-              echo "ERROR: triage-bridge did not recover after override reload" >&2
-              exit 1
-            fi
-            sleep 1
-          done
-
-          # Minimal valid CycloneDX SBOM (empty components to avoid extra DT findings on 1.0.1).
-          cat > "$neg_dir/demo-gw-1.0.1.cdx.json" <<'JSON'
-          {
-            "bomFormat": "CycloneDX",
-            "specVersion": "1.5",
-            "version": 1,
-            "metadata": {
-              "component": {
-                "type": "firmware",
-                "name": "demo-gw",
-                "version": "1.0.1"
-              }
-            },
-            "components": []
-          }
-          JSON
-
-          post_release() {
-            local tok="$1"
-            local out_file="$neg_dir/resp.json"
-            if [ -n "$tok" ]; then
-              install -m 0600 /dev/null "$curl_cfg"
-              printf 'header = "Authorization: Bearer %s"\n' "$tok" > "$curl_cfg"
-              curl -sS --cacert ./secrets/tls/ca.crt \
-                -K "$curl_cfg" \
-                -o "$out_file" \
-                -w '%{http_code}' \
-                -X POST "https://ingest.${CRA_DOMAIN}/v1/release" \
-                -F "product=demo-gw" \
-                -F "version=1.0.1" \
-                -F "sbom=@${neg_dir}/demo-gw-1.0.1.cdx.json"
-            else
-              curl -sS --cacert ./secrets/tls/ca.crt \
-                -o "$out_file" \
-                -w '%{http_code}' \
-                -X POST "https://ingest.${CRA_DOMAIN}/v1/release" \
-                -F "product=demo-gw" \
-                -F "version=1.0.1" \
-                -F "sbom=@${neg_dir}/demo-gw-1.0.1.cdx.json"
-            fi
-          }
-
-          # 3. Missing and invalid bearer token -> 401.
-          code=$(post_release "")
-          echo "POST /v1/release (missing token): HTTP $code"
-          test "$code" -eq 401
-
-          code=$(post_release "invalid-e2e-bearer-token")
-          echo "POST /v1/release (invalid token): HTTP $code"
-          test "$code" -eq 401
-
-          # 4. Per-product INGEST_TOKENS_FILE scoping -> wrong-product 401, global fallback 401, matching product 201.
-          code=$(post_release "$tok_other_gw")
-          echo "POST /v1/release (wrong-product token): HTTP $code"
-          test "$code" -eq 401
-
-          global_tok=$(tr -d '\r\n' < secrets/ingest.token)
-          code=$(post_release "$global_tok")
-          echo "POST /v1/release (global token on scoped product): HTTP $code"
-          test "$code" -eq 401
-
-          code=$(post_release "$tok_demo_gw")
-          echo "POST /v1/release (matching product token): HTTP $code"
-          test "$code" -eq 201
-
-          # 5. Oversized payload (> 100 MiB MaxIngestBytes) -> 413 directly on triage-bridge and through Traefik.
-          docker run --rm -i \
-            --network crakit_triage_internal \
-            -v "$(pwd)/secrets/ingest-tokens.test:/run/secrets/ingest_tokens:ro" \
-            "$NODE_TOOL_IMAGE" \
-            node --input-type=module - <<'NODE'
-          import fs from "node:fs";
-          import http from "node:http";
-
-          const line = fs.readFileSync("/run/secrets/ingest_tokens", "utf8")
-            .split("\n")
-            .find((l) => l.startsWith("demo-gw="));
-          const token = line ? line.slice("demo-gw=".length).trim() : "";
-          if (!token) throw new Error("Missing demo-gw token");
-
-          const total = 101 * 1024 * 1024;
-          const res = await new Promise((resolve, reject) => {
-            let done = false;
-            let gotRes = false;
-            const timer = setTimeout(() => {
-              if (!done) {
-                done = true;
-                reject(new Error("Timed out waiting for 413 from triage-bridge"));
-              }
-            }, 20000);
-            const req = http.request({
-              hostname: "triage-bridge",
-              port: 8090,
-              path: "/v1/release",
-              method: "POST",
-              headers: {
-                Authorization: `Bearer ${token}`,
-                "Content-Type": "multipart/form-data; boundary=e2e-big",
-                "Content-Length": String(total),
-              },
-            }, (r) => {
-              gotRes = true;
-              const chunks = [];
-              r.on("data", (c) => chunks.push(c));
-              r.on("end", () => {
-                if (!done) {
-                  done = true;
-                  clearTimeout(timer);
-                  resolve({ status: r.statusCode, body: Buffer.concat(chunks).toString("utf8") });
-                }
-              });
-            });
-            req.on("error", (err) => {
-              if (done || gotRes) return;
-              if (err.code === "EPIPE" || err.code === "ECONNRESET") return;
-              done = true;
-              clearTimeout(timer);
-              reject(err);
-            });
-            req.flushHeaders();
-            const chunk = Buffer.alloc(65536, 0x41);
-            let sent = 0;
-            function pump() {
-              while (!done && !gotRes && sent < total) {
-                const n = Math.min(chunk.length, total - sent);
-                sent += n;
-                if (!req.write(n === chunk.length ? chunk : chunk.subarray(0, n))) {
-                  req.once("drain", pump);
-                  return;
-                }
-              }
-              if (!done && !gotRes && sent >= total) req.end();
-            }
-            pump();
-          });
-
-          const parsed = JSON.parse(res.body);
-          if (res.status !== 413 || parsed.error !== "payload_too_large") {
-            throw new Error(`Expected 413 payload_too_large from triage-bridge, got ${res.status}: ${res.body}`);
-          }
-          console.log("Direct triage-bridge oversized payload 413 verified:", res.body);
-          NODE
-
-          python3 - <<'PY'
-          import http.client
-          import os
-          import select
-          import ssl
-          import sys
-
-          domain = os.environ["CRA_DOMAIN"]
-          tok = ""
-          with open("secrets/ingest-tokens.test", "r", encoding="utf-8") as fh:
-              for line in fh:
-                  if line.startswith("demo-gw="):
-                      tok = line.split("=", 1)[1].strip()
-                      break
-          if not tok:
-              sys.exit("Missing demo-gw token in secrets/ingest-tokens.test")
-
-          ctx = ssl.create_default_context(cafile="secrets/tls/ca.crt")
-          conn = http.client.HTTPSConnection(f"ingest.{domain}", 443, context=ctx, timeout=20)
-          total = 101 * 1024 * 1024
-          conn.putrequest("POST", "/v1/release")
-          conn.putheader("Authorization", f"Bearer {tok}")
-          conn.putheader("Content-Type", "multipart/form-data; boundary=e2e-big")
-          conn.putheader("Content-Length", str(total))
-          conn.endheaders()
-          chunk = b"A" * 65536
-          rem = total
-          try:
-              while rem > 0:
-                  rlist, _, _ = select.select([conn.sock], [], [], 0)
-                  if rlist:
-                      break
-                  n = min(len(chunk), rem)
-                  conn.send(chunk[:n])
-                  rem -= n
-          except OSError:
-              pass
-          resp = conn.getresponse()
-          body = resp.read().decode("utf-8", errors="replace")
-          conn.close()
-          if resp.status != 413:
-              sys.exit(f"Expected 413 through Traefik for >100 MiB upload, got HTTP {resp.status}: {body}")
-          print("Traefik + ingest oversized payload 413 verified: HTTP", resp.status)
-          PY
-
-          # 6. OSCRAT-down resilience: stop oscrat-frontend -> pending_retry -> restart -> automatic oscrat_created.
-          docker compose stop oscrat-frontend
-
-          docker run --rm -i \
-            --network crakit_triage_internal \
-            -v "$(pwd)/secrets/triage-webhook.secret:/run/secrets/triage-webhook.secret:ro" \
-            -v crakit_triage_data:/data:ro \
-            "$NODE_TOOL_IMAGE" \
-            node --input-type=module - <<'NODE'
-          import fs from "node:fs";
-
-          const secret = fs.readFileSync("/run/secrets/triage-webhook.secret", "utf8").trim();
-          const nowIso = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
-          const payload = JSON.stringify({
-            notification: {
-              level: "LEVEL_INFORMATIONAL",
-              scope: "SCOPE_PORTFOLIO",
-              group: "GROUP_NEW_VULNERABILITY",
-              timestamp: nowIso,
-              title: "OSCRAT Down Retry Test",
-              content: "Retry resilience test for CVE-2026-99010",
-              subject: {
-                component: {
-                  uuid: "66666666-6666-4666-8666-666666666666",
-                  name: "busybox",
-                  version: "1.36.1",
-                  purl: "pkg:generic/busybox@1.36.1",
-                },
-                project: {
-                  uuid: "22222222-2222-4222-8222-222222222222",
-                  name: "demo-gw",
-                  version: "1.0.0",
-                },
-                vulnerability: {
-                  uuid: "77777777-7777-4777-8777-777777777777",
-                  vulnId: "CVE-2026-99010",
-                  source: "NVD",
-                  cvssv3: 7.5,
-                  severity: "HIGH",
-                  isKev: false,
-                },
-              },
-            },
-          });
-
-          const resp = await fetch("http://triage-bridge:8090/webhook/dtrack", {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              "X-Triage-Token": secret,
-            },
-            body: payload,
-          });
-          const body = await resp.text();
-          if (resp.status !== 201) {
-            throw new Error(`OSCRAT-down webhook expected 201, got ${resp.status}: ${body}`);
-          }
-          const json = JSON.parse(body);
-          if (json.forward_status !== "pending_retry") {
-            throw new Error(`Expected forward_status=pending_retry while OSCRAT stopped, got: ${body}`);
-          }
-          const state = JSON.parse(fs.readFileSync("/data/state.json", "utf8"));
-          const ev = state.find((e) => e.cve === "CVE-2026-99010");
-          if (!ev || ev.forward_status !== "pending_retry" || ev.retry_count !== 1 || !ev.next_retry_at) {
-            throw new Error(`Expected persisted pending_retry in state.json, got: ${JSON.stringify(ev)}`);
-          }
-          console.log("OSCRAT-down pending_retry persisted:", ev.event_id, "next_retry_at:", ev.next_retry_at);
-          NODE
-
-          docker compose start oscrat-frontend
-          for i in $(seq 1 40); do
-            if curl -sfS --cacert ./secrets/tls/ca.crt "https://oscrat.${CRA_DOMAIN}/api/health" >/dev/null 2>&1; then
-              echo "OK: oscrat-frontend restarted and healthy"
-              break
-            fi
-            if [ "$i" -eq 40 ]; then
-              echo "ERROR: oscrat-frontend did not become healthy after restart" >&2
-              exit 1
-            fi
-            sleep 2
-          done
-
-          # Wait for triage-bridge's background 30s retry loop (base backoff 30s) to deliver CVE-2026-99010.
-          docker run --rm -i \
-            -v crakit_triage_data:/data:ro \
-            "$NODE_TOOL_IMAGE" \
-            node --input-type=module - <<'NODE'
-          import fs from "node:fs";
-
-          let lastEv = null;
-          for (let attempt = 1; attempt <= 30; attempt++) {
-            try {
-              const state = JSON.parse(fs.readFileSync("/data/state.json", "utf8"));
-              lastEv = state.find((e) => e.cve === "CVE-2026-99010") || null;
-              if (lastEv && lastEv.forward_status === "oscrat_created" && !lastEv.next_retry_at) {
-                console.log("Automatic retry transitioned CVE-2026-99010 to oscrat_created on poll", attempt);
-                process.exit(0);
-              }
-            } catch {}
-            await new Promise((r) => setTimeout(r, 5000));
-          }
-          throw new Error(`CVE-2026-99010 did not transition to oscrat_created: ${JSON.stringify(lastEv)}`);
-          NODE
-
-          python3 - <<'PY'
-          import http.cookiejar
-          import json
-          import os
-          import ssl
-          import sys
-          import urllib.request
-
-          domain = os.environ["CRA_DOMAIN"]
-          team_slug = os.environ["OSCRAT_TEAM_SLUG"]
-          cookie_file = os.environ["OSCRAT_COOKIES"]
-
-          ctx = ssl.create_default_context(cafile="secrets/tls/ca.crt")
-          jar = http.cookiejar.MozillaCookieJar(cookie_file)
-          jar.load(ignore_discard=True, ignore_expires=True)
-          opener = urllib.request.build_opener(
-              urllib.request.HTTPSHandler(context=ctx),
-              urllib.request.HTTPCookieProcessor(jar),
-          )
-
-          def get_json(path):
-              req = urllib.request.Request(
-                  f"https://oscrat.{domain}{path}",
-                  headers={"Accept": "application/json"},
-              )
-              with opener.open(req, timeout=20) as resp:
-                  return json.loads(resp.read().decode("utf-8"))
-
-          products = get_json(f"/api/teams/{team_slug}/products").get("data", [])
-          prod = next((p for p in products if p.get("name") == "Demo Gateway"), None)
-          if not prod:
-              sys.exit(f"OSCRAT product 'Demo Gateway' not found: {products}")
-          versions = get_json(f"/api/teams/{team_slug}/products/{prod['id']}/versions").get("data", [])
-          ver = next((v for v in versions if v.get("version") == "1.0.0"), None)
-          if not ver:
-              sys.exit(f"OSCRAT version '1.0.0' not found for Demo Gateway: {versions}")
-          vulns = get_json(
-              f"/api/teams/{team_slug}/products/{prod['id']}/versions/{ver['id']}/vulnerabilities"
-          ).get("data", [])
-          if not any(v.get("cve") == "CVE-2026-99010" or v.get("name") == "CVE-2026-99010" for v in vulns):
-              sys.exit(f"OSCRAT missing auto-retried CVE-2026-99010 for Demo Gateway 1.0.0: {vulns}")
-          print("OSCRAT verified auto-retried vulnerability: CVE-2026-99010")
-          PY
-
-          # 7. Live ALERT_WEBHOOK_URL firing on KEV incident -> payload includes stage=detected, auto_submit=false.
-          event_id=$(docker run --rm -i \
-            --network crakit_triage_internal \
-            -v "$(pwd)/secrets/triage-webhook.secret:/run/secrets/triage-webhook.secret:ro" \
-            "$NODE_TOOL_IMAGE" \
-            node --input-type=module - <<'NODE'
-          import fs from "node:fs";
-
-          const secret = fs.readFileSync("/run/secrets/triage-webhook.secret", "utf8").trim();
-          const nowIso = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
-          const payload = JSON.stringify({
-            notification: {
-              level: "LEVEL_INFORMATIONAL",
-              scope: "SCOPE_PORTFOLIO",
-              group: "GROUP_NEW_VULNERABILITY",
-              timestamp: nowIso,
-              title: "KEV Alert Webhook Test",
-              content: "Live ALERT_WEBHOOK_URL test for CVE-2026-99020",
-              subject: {
-                component: {
-                  uuid: "88888888-8888-4888-8888-888888888888",
-                  name: "zlib",
-                  version: "1.2.13",
-                  purl: "pkg:generic/zlib@1.2.13",
-                },
-                project: {
-                  uuid: "22222222-2222-4222-8222-222222222222",
-                  name: "demo-gw",
-                  version: "1.0.0",
-                },
-                vulnerability: {
-                  uuid: "99999999-9999-4999-8999-999999999999",
-                  vulnId: "CVE-2026-99020",
-                  source: "NVD",
-                  cvssv3: 9.8,
-                  severity: "CRITICAL",
-                  isKev: true,
-                },
-              },
-            },
-          });
-
-          const resp = await fetch("http://triage-bridge:8090/webhook/dtrack", {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              "X-Triage-Token": secret,
-            },
-            body: payload,
-          });
-          const body = await resp.text();
-          if (resp.status !== 201) {
-            throw new Error(`KEV alert webhook test expected 201, got ${resp.status}: ${body}`);
-          }
-          const json = JSON.parse(body);
-          if (json.draft_created !== true || json.forward_status !== "oscrat_created") {
-            throw new Error(`Unexpected KEV alert response: ${body}`);
-          }
-          process.stdout.write(json.event_id);
-          NODE
-          )
-
-          ALERT_FILE="$alert_dir/alert.json" EXPECTED_EVENT_ID="$event_id" python3 - <<'PY'
-          import json
-          import os
-          import sys
-
-          alert_file = os.environ["ALERT_FILE"]
-          expected_id = os.environ["EXPECTED_EVENT_ID"]
-          if not os.path.isfile(alert_file):
-              sys.exit(f"ALERT_WEBHOOK_URL receiver did not receive payload at {alert_file}")
-          with open(alert_file, "r", encoding="utf-8") as fh:
-              alert = json.load(fh)
-          if alert.get("event_id") != expected_id:
-              sys.exit(f"Alert event_id mismatch: got {alert.get('event_id')}, want {expected_id}")
-          if alert.get("cve") != "CVE-2026-99020":
-              sys.exit(f"Alert cve mismatch: {alert}")
-          if alert.get("stage") != "detected":
-              sys.exit(f"Alert stage expected 'detected', got: {alert}")
-          if alert.get("auto_submit") is not False:
-              sys.exit(f"Alert auto_submit must be strict boolean false, got: {alert}")
-          dl = alert.get("deadlines") or {}
-          for k in ("early_warning_24h", "notification_72h", "final_report_14d"):
-              if not dl.get(k):
-                  sys.exit(f"Alert missing deadline {k}: {alert}")
-          print("Live ALERT_WEBHOOK_URL verified:", json.dumps(alert))
-          PY
-
-          docker run --rm -i \
-            -v crakit_triage_data:/data:ro \
-            "$NODE_TOOL_IMAGE" \
-            node --input-type=module - <<'NODE'
-          import fs from "node:fs";
-          const state = JSON.parse(fs.readFileSync("/data/state.json", "utf8"));
-          const ev = state.find((e) => e.cve === "CVE-2026-99020");
-          if (!ev || !(ev.alerted_stages || []).includes("detected")) {
-            throw new Error(`Expected alerted_stages=['detected'] in state.json, got: ${JSON.stringify(ev)}`);
-          }
-          console.log("Verified alerted_stages persisted for CVE-2026-99020:", ev.alerted_stages);
-          NODE
+          export CRAKIT_DIR="$(pwd)"
+          export CRA_CA_CERT="$(pwd)/secrets/tls/ca.crt"
+          cd tests/e2e
+          npx playwright test --project=authelia-sso --project=core
 
       - name: Collect diagnostics on failure
         if: failure() && steps.checkout.outcome == 'success'
         run: |
-          docker compose --profile local-ca ps -a || true
-          docker compose --profile local-ca logs --no-color --tail=80 || true
+          docker compose --profile local-ca --profile sso --profile observability ps -a || true
+          docker compose --profile local-ca --profile sso --profile observability logs --no-color --tail=120 || true
+
+      - name: Upload Playwright failure artifacts
+        if: failure() && steps.checkout.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-core-playwright-artifacts
+          path: |
+            crakit/tests/e2e/test-results/
+            crakit/tests/e2e/playwright-report/
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Tear down compose stack
         if: always() && steps.checkout.outcome == 'success'
         run: |
-          docker compose --profile local-ca down -v --remove-orphans || true
+          docker compose --profile local-ca --profile sso --profile observability down -v --remove-orphans || true

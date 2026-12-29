@@ -7,6 +7,7 @@ import {
   OSCRAT_EMAIL,
   OSCRAT_PASS_FILE,
   OSCRAT_TEAM_SLUG,
+  oscratApiLogin,
   readSecretFile,
   serviceUrl,
   SSO_USER,
@@ -38,7 +39,20 @@ async function verifyAuthenticatedOSCRAT(page, expectedEmail) {
   await expect(page.getByText(/application error|internal server error|404/i)).toHaveCount(0);
 }
 
-test.describe('OSCRAT UI', () => {
+test.describe('OSCRAT bootstrap and browser UI', () => {
+  test('verifies auto-bootstrapped admin user and team via NextAuth API', async () => {
+    const client = await oscratApiLogin();
+    const teamsResp = await client.request('GET', '/api/teams', {
+      headers: { Accept: 'application/json' },
+    });
+    expect(teamsResp.status).toBe(200);
+    const teams = teamsResp.json()?.data || [];
+    expect(
+      teams.some((t) => t.slug === OSCRAT_TEAM_SLUG),
+      `Expected auto-bootstrapped team ${OSCRAT_TEAM_SLUG} in ${teamsResp.body}`,
+    ).toBe(true);
+  });
+
   test('logs in via Authelia OIDC PKCE and renders team workspace', async ({ browser }) => {
     test.skip(!hasProfile('sso'), 'sso profile not in CRA_PROFILES');
 

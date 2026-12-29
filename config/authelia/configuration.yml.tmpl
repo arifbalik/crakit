@@ -102,6 +102,27 @@ identity_providers:
           - code
         token_endpoint_auth_method: "none"
         userinfo_signed_response_alg: none
+      - client_id: "oscrat"
+        client_name: "OSCRAT"
+        public: true
+        consent_mode: implicit
+        require_pkce: true
+        pkce_challenge_method: "S256"
+        authorization_policy: one_factor
+        claims_policy: "cra_apps"
+        redirect_uris:
+          - "https://oscrat.${CRA_DOMAIN}/api/auth/callback/oidc"
+        scopes:
+          - openid
+          - profile
+          - email
+          - groups
+        grant_types:
+          - authorization_code
+        response_types:
+          - code
+        token_endpoint_auth_method: "none"
+        userinfo_signed_response_alg: none
 
 session:
   cookies:

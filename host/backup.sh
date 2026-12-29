@@ -171,4 +171,29 @@ docker compose "${RESTIC_ARGS[@]}" restic backup \
 echo "Verifying Restic repository integrity (5% data subset)..."
 docker compose "${RESTIC_ARGS[@]}" restic check --read-data-subset=5%
 
+if command -v crakit >/dev/null 2>&1; then
+  BACKUP_SCHEME="external-mount"
+  case "$RESTIC_REPOSITORY" in
+    s3:*) BACKUP_SCHEME="s3" ;;
+    sftp:*) BACKUP_SCHEME="sftp" ;;
+    rest:*) BACKUP_SCHEME="rest" ;;
+    rclone:*) BACKUP_SCHEME="rclone" ;;
+    azure:*) BACKUP_SCHEME="azure" ;;
+    gs:*) BACKUP_SCHEME="gs" ;;
+    b2:*) BACKUP_SCHEME="b2" ;;
+  esac
+  DUMPED_DBS=""
+  for f in "${CREATED_DUMPS[@]}"; do
+    svc_name="$(basename "$f" | sed -E 's/-[0-9]{8}T[0-9]{6}Z\.dump$//')"
+    DUMPED_DBS="${DUMPED_DBS:+${DUMPED_DBS},}${svc_name}"
+  done
+  crakit sync-oscrat \
+    --backup-status ok \
+    --backup-scheme "$BACKUP_SCHEME" \
+    --backup-verified \
+    --backup-dbs "$DUMPED_DBS" \
+    --backup-detail "Automated host/backup.sh snapshot and 5% integrity check completed." \
+    || echo "WARN: could not sync backup status to OSCRAT (non-fatal)." >&2
+fi
+
 echo "Backup complete."

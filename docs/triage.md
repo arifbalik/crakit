@@ -7,10 +7,12 @@ directly.
 
 It handles three flows:
 
-1. Dependency-Track vulnerability webhooks (`/webhook/dtrack`), Article 14 deadline tracking, draft
-   generation, and OSCRAT synchronization.
+1. Dependency-Track vulnerability and audit webhooks (`/webhook/dtrack`), Article 14 deadline
+   tracking, draft generation, and OSCRAT synchronization (vulnerabilities, VEX updates, incidents,
+   and CRA deadline tasks).
 2. Single-request release ingestion (`/v1/release`), streaming uploads to temporary disk with SHA-256
-   digests and fanning them out to Dependency-Track, SeaweedFS, and hawkBit.
+   digests and fanning them out to Dependency-Track, SeaweedFS, hawkBit, and OSCRAT (auto-creating
+   products and versions, attaching SBOMs and release manifests, and publishing Annex VII docs).
 3. Generic artifact and digest signing (`/v1/sign` and `/v1/sign/keys/<key>`) proxied to OpenBao
    Transit KMS (`--profile signing`). See [signing.md](signing.md) for the full signing API.
 
@@ -32,7 +34,8 @@ The server fails fast at startup if a required secret is missing.
 | `DT_URL`, `DT_API_KEY_FILE` | Dependency-Track API URL and API key for `/v1/release` SBOM uploads |
 | `S3_ENDPOINT`, `S3_BUCKET`, `SEAWEED_S3_CONFIG_FILE` | Internal SeaweedFS S3 settings for release archiving |
 | `HAWKBIT_URL`, `HAWKBIT_PROPS_FILE` | hawkBit URL and credentials for firmware upload and distribution set creation |
-| `OSCRAT_API_URL`, `OSCRAT_TEAM_SLUG`, `OSCRAT_AUTH_EMAIL`, `OSCRAT_AUTH_PASSWORD_FILE` | OSCRAT URL and NextAuth credentials for product lookup, version creation, and vulnerability sync |
+| `OSCRAT_API_URL`, `OSCRAT_TEAM_SLUG`, `OSCRAT_AUTH_EMAIL`, `OSCRAT_AUTH_PASSWORD_FILE` | OSCRAT URL and NextAuth credentials for bootstrap, product/version creation, and compliance sync |
+| `OSCRAT_SYNC_INTERVAL` | Periodic Dependency-Track and hawkBit sync interval into OSCRAT (default `15m`, `0` to disable) |
 | `OSCRAT_API_TOKEN_FILE` | Optional Bearer token used only when pointing `OSCRAT_API_URL` at a custom webhook receiver without `OSCRAT_TEAM_SLUG` |
 
 ## HTTP endpoints
@@ -55,12 +58,14 @@ Receives vulnerability webhooks from Dependency-Track (1 MiB body limit):
   or Dependency-Track v5 `X-Webhook-Signature` over the raw request body.
 - Replay protection: rejects duplicate `event_id` and `nonce` pairs with HTTP `409`.
 - Schemas: parses Dependency-Track v4 (`NEW_VULNERABILITY`, `NEW_VULNERABLE_DEPENDENCY`) and v5
-  (`GROUP_NEW_VULNERABILITY`, `GROUP_NEW_VULNERABLE_DEPENDENCY`) payloads, including `subject.project`,
-  `subject.affectedProjects`, `subject.vulnerability`, `subject.vulnerabilities`, `cvssv3`,
-  `cvssV3BaseScore`, and `isKev`. Supports CVE, GHSA, OSV, RUSTSEC, and PYSEC identifiers.
+  (`GROUP_NEW_VULNERABILITY`, `GROUP_NEW_VULNERABLE_DEPENDENCY`, `PROJECT_AUDIT_CHANGE`,
+  `GROUP_PROJECT_AUDIT_CHANGE`) payloads, including `subject.project`, `subject.affectedProjects`,
+  `subject.vulnerability`, `subject.vulnerabilities`, `cvssv3`, `cvssV3BaseScore`, and `isKev`.
+  Supports CVE, GHSA, OSV, RUSTSEC, and PYSEC identifiers.
 - Triage and sync: writes human-review draft JSON files for KEV or actively exploited advisories
   (`auto_submit` is always `false`), sends optional alerts to `ALERT_WEBHOOK_URL`, and forwards
-  matching records to OSCRAT with session caching and a durable `pending_retry` queue.
+  findings, VEX audit updates, CRA Article 14 incidents, and 24h/72h/14d deadline tasks to OSCRAT
+  with session caching and a durable `pending_retry` queue.
 
 ### `POST /v1/release`
 
@@ -79,7 +84,15 @@ Accepts `multipart/form-data`:
   archived unmodified in SeaweedFS.
 - Fan-out: streams uploads to `/tmp` rather than buffering in RAM, computes SHA-256 digests for all
   archived files, uploads SBOMs to Dependency-Track (grouped under the parent product), archives files
-  in SeaweedFS, and creates a hawkBit Distribution Set when `firmware` is present.
+  in SeaweedFS, creates a hawkBit Distribution Set when `firmware` is present, and populates OSCRAT
+  with product/version records, SBOM and manifest attachments, signing key metadata, and Annex VII
+  release evidence docs.
+
+### `POST /v1/sync` and `POST /v1/sync/backup`
+
+Require `X-Triage-Token` matching `TRIAGE_WEBHOOK_SECRET_FILE`. `POST /v1/sync` runs an on-demand
+sync of Dependency-Track findings/VEX and hawkBit rollout history into OSCRAT. `POST /v1/sync/backup`
+records sanitized backup verification metadata in OSCRAT (called automatically by `host/backup.sh`).
 
 ### `POST /v1/sign` and `GET /v1/sign/keys/<key>`
 
@@ -90,21 +103,25 @@ reusable GitHub Actions under `actions/sign` and `actions/release`.
 ## Setup and product onboarding
 
 `crakit setup` creates `.env` and `./secrets/`, renders Traefik, Headscale, Authelia, and Grafana
-configs, mints a local TLS certificate if none is supplied, starts the stack, rotates
-Dependency-Track's default admin password, and mints the automation API key. It then provisions
-`CRAKIT_TRIAGE_WEBHOOK_SECRET` in Dependency-Track v5 via `POST /api/v2/secrets` (`PATCH` on `409`),
-matches the webhook publisher by `extensionName: "webhook"`, sets `destinationUrl` with a secret-ref
-`authHeaderValue`, and restarts `triage-bridge` and `crakit-exporter`.
+configs, mints a local TLS certificate if none is supplied, starts the stack, bootstraps the initial
+OSCRAT admin user and default team (`OSCRAT_TEAM_SLUG`), rotates Dependency-Track's default admin
+password, and mints the automation API key. It then provisions `CRAKIT_TRIAGE_WEBHOOK_SECRET` in
+Dependency-Track v5 via `POST /api/v2/secrets` (`PATCH` on `409`), matches the webhook publisher by
+`extensionName: "webhook"`, sets `destinationUrl` with a secret-ref `authHeaderValue`, and restarts
+`triage-bridge` and `crakit-exporter`.
 
-Register each product before its first CI release:
+Additional onboarding and sync commands:
 
 ```sh
+crakit bootstrap-oscrat         # Idempotently create the OSCRAT admin user and default team
+crakit sync-oscrat              # Sync Dependency-Track and hawkBit state into OSCRAT on demand
 crakit product add <slug> [--name "Display Name"] [--acronym ...] [--type ...] [--category ...]
 ```
 
-This creates the parent project in Dependency-Track, creates the product in OSCRAT (optional
-`--acronym`, `--type`, and `--category` populate OSCRAT required fields), and prints the CI upload
-snippet.
+`crakit product add` creates the parent project in Dependency-Track, ensures the OSCRAT team and
+product exist (optional `--acronym`, `--type`, and `--category` populate OSCRAT required fields), and
+prints the CI upload snippet. Products and versions are also auto-created on first CI release ingest
+or vulnerability webhook if not pre-registered.
 
 ## Tests
 

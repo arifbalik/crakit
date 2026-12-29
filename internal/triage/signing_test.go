@@ -442,3 +442,118 @@ func TestReleaseMultiFileAndFolderPreservation(t *testing.T) {
 		}
 	}
 }
+
+func TestSignGetKeyVersionAndMinDecryption(t *testing.T) {
+	priv1, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	priv2, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spki1, _ := x509.MarshalPKIXPublicKey(&priv1.PublicKey)
+	spki2, _ := x509.MarshalPKIXPublicKey(&priv2.PublicKey)
+	pem1 := string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: spki1}))
+	pem2 := string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: spki2}))
+	sum1 := sha256.Sum256(spki1)
+	sum2 := sha256.Sum256(spki2)
+	hash1 := hex.EncodeToString(sum1[:])
+	hash2 := hex.EncodeToString(sum2[:])
+
+	baoSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Vault-Token") != "bao-tok" {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		if r.Method == http.MethodGet && r.URL.Path == "/v1/transit/keys/my-gateway" {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": map[string]any{
+					"name":                   "my-gateway",
+					"type":                   "ecdsa-p256",
+					"latest_version":         2,
+					"min_decryption_version": 1,
+					"keys": map[string]any{
+						"1": map[string]any{"public_key": pem1},
+						"2": map[string]any{"public_key": pem2},
+					},
+				},
+			})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	t.Cleanup(baoSrv.Close)
+
+	store, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := NewHandler(Config{
+		WebhookSecret: []byte("wh-secret"),
+		SignToken:     "sign-tok",
+		OpenBaoURL:    baoSrv.URL,
+		OpenBaoToken:  "bao-tok",
+	}, store)
+
+	// Default returns latest version (v2).
+	req := httptest.NewRequest(http.MethodGet, "/v1/sign/keys/my-gateway", nil)
+	req.Header.Set("Authorization", "Bearer sign-tok")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("latest key status = %d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+	var latest struct {
+		KeyVersion           int    `json:"key_version"`
+		LatestVersion        int    `json:"latest_version"`
+		MinDecryptionVersion int    `json:"min_decryption_version"`
+		KeyHashSHA256        string `json:"key_hash_sha256"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &latest); err != nil {
+		t.Fatal(err)
+	}
+	if latest.KeyVersion != 2 || latest.LatestVersion != 2 || latest.MinDecryptionVersion != 1 || latest.KeyHashSHA256 != hash2 {
+		t.Fatalf("unexpected latest key response: %+v (want hash %s)", latest, hash2)
+	}
+
+	// Explicit ?version=1 returns rotated-out v1 public key for verifying older releases.
+	reqV1 := httptest.NewRequest(http.MethodGet, "/v1/sign/keys/my-gateway?version=1", nil)
+	reqV1.Header.Set("Authorization", "Bearer sign-tok")
+	recV1 := httptest.NewRecorder()
+	h.ServeHTTP(recV1, reqV1)
+	if recV1.Code != http.StatusOK {
+		t.Fatalf("v1 key status = %d, want 200; body=%s", recV1.Code, recV1.Body.String())
+	}
+	var v1 struct {
+		KeyVersion    int    `json:"key_version"`
+		LatestVersion int    `json:"latest_version"`
+		KeyHashSHA256 string `json:"key_hash_sha256"`
+	}
+	if err := json.Unmarshal(recV1.Body.Bytes(), &v1); err != nil {
+		t.Fatal(err)
+	}
+	if v1.KeyVersion != 1 || v1.LatestVersion != 2 || v1.KeyHashSHA256 != hash1 {
+		t.Fatalf("unexpected v1 key response: %+v (want hash %s)", v1, hash1)
+	}
+
+	// Missing version returns 404.
+	reqMissing := httptest.NewRequest(http.MethodGet, "/v1/sign/keys/my-gateway?version=99", nil)
+	reqMissing.Header.Set("Authorization", "Bearer sign-tok")
+	recMissing := httptest.NewRecorder()
+	h.ServeHTTP(recMissing, reqMissing)
+	if recMissing.Code != http.StatusNotFound {
+		t.Fatalf("missing version status = %d, want 404; body=%s", recMissing.Code, recMissing.Body.String())
+	}
+
+	// Invalid version query parameter returns 400.
+	for _, bad := range []string{"0", "-1", "abc"} {
+		reqBad := httptest.NewRequest(http.MethodGet, "/v1/sign/keys/my-gateway?version="+bad, nil)
+		reqBad.Header.Set("Authorization", "Bearer sign-tok")
+		recBad := httptest.NewRecorder()
+		h.ServeHTTP(recBad, reqBad)
+		if recBad.Code != http.StatusBadRequest {
+			t.Fatalf("bad version %q status = %d, want 400", bad, recBad.Code)
+		}
+	}
+}

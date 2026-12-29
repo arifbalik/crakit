@@ -28,12 +28,16 @@ const (
 )
 
 type openBaoKeyInfo struct {
-	Key           string `json:"key"`
-	KeyType       string `json:"key_type"`
-	LatestVersion int    `json:"latest_version"`
-	KeyHashSHA256 string `json:"key_hash_sha256"`
-	PublicKeyPEM  string `json:"public_key_pem"`
+	Key                  string `json:"key"`
+	KeyType              string `json:"key_type"`
+	KeyVersion           int    `json:"key_version"`
+	LatestVersion        int    `json:"latest_version"`
+	MinDecryptionVersion int    `json:"min_decryption_version"`
+	KeyHashSHA256        string `json:"key_hash_sha256"`
+	PublicKeyPEM         string `json:"public_key_pem"`
 }
+
+var errKeyVersionNotFound = errors.New("key version not found")
 
 type openBaoSignResponse struct {
 	VaultSig   string
@@ -301,10 +305,11 @@ func openBaoReadKey(cfg Config, keyName string, version int) (openBaoKeyInfo, er
 	}
 	var out struct {
 		Data struct {
-			Name          string `json:"name"`
-			Type          string `json:"type"`
-			LatestVersion int    `json:"latest_version"`
-			Keys          map[string]struct {
+			Name                 string `json:"name"`
+			Type                 string `json:"type"`
+			LatestVersion        int    `json:"latest_version"`
+			MinDecryptionVersion int    `json:"min_decryption_version"`
+			Keys                 map[string]struct {
 				PublicKey string `json:"public_key"`
 			} `json:"keys"`
 		} `json:"data"`
@@ -318,7 +323,7 @@ func openBaoReadKey(cfg Config, keyName string, version int) (openBaoKeyInfo, er
 	}
 	k, ok := out.Data.Keys[strconv.Itoa(ver)]
 	if !ok || strings.TrimSpace(k.PublicKey) == "" {
-		return openBaoKeyInfo{}, fmt.Errorf("openbao key %s v%d has no public_key", keyName, ver)
+		return openBaoKeyInfo{}, fmt.Errorf("%w: openbao key %s v%d has no public_key", errKeyVersionNotFound, keyName, ver)
 	}
 	pubPEM := strings.TrimSpace(k.PublicKey) + "\n"
 	keyHash := ""
@@ -332,11 +337,13 @@ func openBaoReadKey(cfg Config, keyName string, version int) (openBaoKeyInfo, er
 		pubPEM = strings.TrimSpace(k.PublicKey)
 	}
 	return openBaoKeyInfo{
-		Key:           keyName,
-		KeyType:       out.Data.Type,
-		LatestVersion: out.Data.LatestVersion,
-		KeyHashSHA256: keyHash,
-		PublicKeyPEM:  pubPEM,
+		Key:                  keyName,
+		KeyType:              out.Data.Type,
+		KeyVersion:           ver,
+		LatestVersion:        out.Data.LatestVersion,
+		MinDecryptionVersion: out.Data.MinDecryptionVersion,
+		KeyHashSHA256:        keyHash,
+		PublicKeyPEM:         pubPEM,
 	}, nil
 }
 
@@ -439,7 +446,7 @@ func registerSigningRoutes(mux *http.ServeMux, cfg Config, maxIngest int64) {
 			return
 		}
 		keyName := strings.TrimPrefix(r.URL.Path, "/v1/sign/keys/")
-		if keyName == "" || strings.Contains(keyName, "/") || !productRe.MatchString(keyName) {
+		if keyName == "" || keyName == "." || keyName == ".." || strings.Contains(keyName, "/") || !productRe.MatchString(keyName) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid key"})
 			return
 		}
@@ -447,8 +454,24 @@ func registerSigningRoutes(mux *http.ServeMux, cfg Config, maxIngest int64) {
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 			return
 		}
-		info, err := openBaoReadKey(cfg, keyName, 0)
+		ver := 0
+		if rawVer := strings.TrimSpace(r.URL.Query().Get("version")); rawVer != "" {
+			parsed, perr := strconv.Atoi(rawVer)
+			if perr != nil || parsed <= 0 {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid version"})
+				return
+			}
+			ver = parsed
+		}
+		info, err := openBaoReadKey(cfg, keyName, ver)
 		if err != nil {
+			if errors.Is(err, errKeyVersionNotFound) {
+				writeJSON(w, http.StatusNotFound, map[string]string{
+					"error":  "key_version_not_found",
+					"detail": err.Error(),
+				})
+				return
+			}
 			writeJSON(w, http.StatusBadGateway, map[string]string{
 				"error":  "signing_backend_error",
 				"detail": err.Error(),
@@ -456,12 +479,14 @@ func registerSigningRoutes(mux *http.ServeMux, cfg Config, maxIngest int64) {
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"backend":         "openbao-transit",
-			"key":             info.Key,
-			"key_type":        info.KeyType,
-			"latest_version":  info.LatestVersion,
-			"key_hash_sha256": info.KeyHashSHA256,
-			"public_key_pem":  info.PublicKeyPEM,
+			"backend":                "openbao-transit",
+			"key":                    info.Key,
+			"key_type":               info.KeyType,
+			"key_version":            info.KeyVersion,
+			"latest_version":         info.LatestVersion,
+			"min_decryption_version": info.MinDecryptionVersion,
+			"key_hash_sha256":        info.KeyHashSHA256,
+			"public_key_pem":         info.PublicKeyPEM,
 		})
 	})
 
@@ -656,7 +681,7 @@ func registerSigningRoutes(mux *http.ServeMux, cfg Config, maxIngest int64) {
 			}
 		}
 
-		if keyName == "" || !productRe.MatchString(keyName) {
+		if keyName == "" || keyName == "." || keyName == ".." || !productRe.MatchString(keyName) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid or missing key"})
 			return
 		}

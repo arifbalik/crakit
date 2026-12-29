@@ -28,6 +28,7 @@ Usage:
   crakit render                     Render Traefik, Headscale, Authelia, and Grafana configs
   crakit bootstrap-tls              Mint local dev TLS certs from step-ca into ./secrets/tls/
   crakit bootstrap-dtrack           Rotate Dependency-Track default admin password
+  crakit sign <subcommand>          Inspect and rotate OpenBao Transit signing keys (status|keys|show|rotate|config)
   crakit serve                      Run triage-bridge + CI release ingest HTTP server (:8090)
   crakit exporter                   Run Prometheus metrics exporter (:9108)
   crakit render [tmpl] [out]        Render Grafana Service Hub dashboard JSON
@@ -73,6 +74,8 @@ func main() {
 		err = cli.RunBootstrapTLS(root)
 	case "bootstrap-dtrack":
 		err = cli.RunBootstrapDTrack(root)
+	case "sign":
+		err = cli.RunSign(root, args, os.Stdout)
 	case "product":
 		if len(args) < 1 || args[0] != "add" {
 			fmt.Fprintln(os.Stderr, "usage: crakit product add <slug> [--name \"Display Name\"]")

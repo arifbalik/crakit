@@ -8,9 +8,11 @@ import {
   CRA_DOMAIN,
   CRAKIT_DIR,
   dockerRunNode,
+  DTRACK_API_KEY_FILE,
   dtApiLogin,
   HAS_CRAKIT_DIR,
   hasProfile,
+  INGEST_TOKEN_FILE,
   OSCRAT_EMAIL,
   OSCRAT_PASS_FILE,
   OSCRAT_TEAM_SLUG,
@@ -274,6 +276,227 @@ test.describe('Dependency-Track webhook delivery, Art. 14 deadlines, and OSCRAT 
         }
       `,
     });
+  });
+
+  test('applies signed PROJECT_AUDIT_CHANGE VEX update to OSCRAT without duplicating vulnerability', async () => {
+    test.skip(!HAS_CRAKIT_DIR, 'CRAKIT_DIR not set (skipping internal triage_internal VEX webhook test)');
+
+    dockerRunNode({
+      network: composeNetwork('triage_internal'),
+      volumes: [
+        `${path.join(CRAKIT_DIR, 'secrets/triage-webhook.secret')}:/run/secrets/triage-webhook.secret:ro`,
+      ],
+      script: `
+        import crypto from "node:crypto";
+        import fs from "node:fs";
+
+        const secret = fs.readFileSync("/run/secrets/triage-webhook.secret", "utf8").trim();
+        const nowIso = new Date().toISOString().replace(/\\.\\d{3}Z$/, "Z");
+
+        const auditPayload = JSON.stringify({
+          notification: {
+            level: "LEVEL_INFORMATIONAL",
+            scope: "SCOPE_PORTFOLIO",
+            group: "PROJECT_AUDIT_CHANGE",
+            timestamp: nowIso,
+            title: "Analysis Decision: Not Affected",
+            content: "VEX audit update for CVE-2026-99001",
+            subject: {
+              component: {
+                name: "openssl",
+                version: "3.0.13",
+                purl: "pkg:deb/debian/openssl@3.0.13-1",
+              },
+              vulnerability: {
+                vulnId: "CVE-2026-99001",
+                source: "INTERNAL",
+                cvssv3: 9.8,
+                severity: "CRITICAL",
+              },
+              project: {
+                name: "demo-gw",
+                version: "1.0.0",
+              },
+              analysis: {
+                state: "NOT_AFFECTED",
+                justification: "CODE_NOT_REACHABLE",
+                details: "E2E VEX audit decision verified unreachable",
+                suppressed: false,
+              },
+            },
+          },
+        });
+
+        const sig = "sha256=" + crypto.createHmac("sha256", secret).update(auditPayload, "utf8").digest("hex");
+        const resp = await fetch("http://triage-bridge:8090/webhook/dtrack", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Webhook-Signature": sig,
+          },
+          body: auditPayload,
+        });
+        const bodyText = await resp.text();
+        if (resp.status !== 201) {
+          throw new Error(\`PROJECT_AUDIT_CHANGE webhook expected 201, got \${resp.status}: \${bodyText}\`);
+        }
+        const parsed = JSON.parse(bodyText);
+        if (parsed.forward_status !== "oscrat_updated") {
+          throw new Error(\`Expected forward_status=oscrat_updated, got: \${bodyText}\`);
+        }
+      `,
+    });
+
+    const oscrat = await oscratApiLogin();
+    const productsResp = await oscrat.request('GET', `/api/teams/${OSCRAT_TEAM_SLUG}/products`, {
+      headers: { Accept: 'application/json' },
+    });
+    const prod = (productsResp.json()?.data || []).find((p) => p.name === 'Demo Gateway');
+    expect(prod?.id).toBeTruthy();
+
+    const versionsResp = await oscrat.request(
+      'GET',
+      `/api/teams/${OSCRAT_TEAM_SLUG}/products/${prod.id}/versions`,
+      { headers: { Accept: 'application/json' } },
+    );
+    const ver = (versionsResp.json()?.data || []).find((v) => v.version === '1.0.0');
+    expect(ver?.id).toBeTruthy();
+
+    const vulnsResp = await oscrat.request(
+      'GET',
+      `/api/teams/${OSCRAT_TEAM_SLUG}/products/${prod.id}/versions/${ver.id}/vulnerabilities`,
+      { headers: { Accept: 'application/json' } },
+    );
+    expect(vulnsResp.status).toBe(200);
+    const matches = (vulnsResp.json()?.data || []).filter(
+      (v) => v.cve === 'CVE-2026-99001' || v.name === 'CVE-2026-99001',
+    );
+    expect(matches, `Expected single non-duplicated CVE-2026-99001: ${vulnsResp.body}`).toHaveLength(1);
+    expect(matches[0].status).toBe('POST_RELEASE');
+    expect(matches[0].description).toContain('VEX: NOT_AFFECTED (CODE_NOT_REACHABLE)');
+  });
+
+  test('executes POST /v1/sync and POST /v1/sync/backup and verifies sanitized OSCRAT backup status', async () => {
+    test.skip(!HAS_CRAKIT_DIR, 'CRAKIT_DIR not set (skipping internal triage_internal /v1/sync test)');
+
+    const syncOut = dockerRunNode({
+      network: composeNetwork('triage_internal'),
+      volumes: [
+        `${path.join(CRAKIT_DIR, 'secrets/triage-webhook.secret')}:/run/secrets/triage-webhook.secret:ro`,
+      ],
+      script: `
+        import fs from "node:fs";
+
+        const secret = fs.readFileSync("/run/secrets/triage-webhook.secret", "utf8").trim();
+
+        const unauthSync = await fetch("http://triage-bridge:8090/v1/sync", { method: "POST" });
+        if (unauthSync.status !== 401) {
+          throw new Error(\`Unauth /v1/sync expected 401, got \${unauthSync.status}\`);
+        }
+
+        const syncResp = await fetch("http://triage-bridge:8090/v1/sync", {
+          method: "POST",
+          headers: { "X-Triage-Token": secret },
+        });
+        const syncText = await syncResp.text();
+        if (syncResp.status !== 200) {
+          throw new Error(\`POST /v1/sync expected 200, got \${syncResp.status}: \${syncText}\`);
+        }
+        const summary = JSON.parse(syncText);
+        if (summary.dtrack_status !== "ok" || summary.dtrack_projects < 1 || summary.dtrack_findings < 1 || summary.dtrack_synced < 1) {
+          throw new Error(\`Unexpected /v1/sync summary: \${syncText}\`);
+        }
+
+        const unauthBackup = await fetch("http://triage-bridge:8090/v1/sync/backup", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ status: "ok" }),
+        });
+        if (unauthBackup.status !== 401) {
+          throw new Error(\`Unauth /v1/sync/backup expected 401, got \${unauthBackup.status}\`);
+        }
+
+        const backupPayload = {
+          timestamp: new Date().toISOString().replace(/\\.\\d{3}Z$/, "Z"),
+          status: "ok",
+          repository_scheme: "s3",
+          check_verified: true,
+          databases: ["dtrack-db", "oscrat-db"],
+          detail: "E2E sanitized backup retention check",
+        };
+        const backupResp = await fetch("http://triage-bridge:8090/v1/sync/backup", {
+          method: "POST",
+          headers: {
+            "X-Triage-Token": secret,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify(backupPayload),
+        });
+        const backupText = await backupResp.text();
+        if (backupResp.status !== 200) {
+          throw new Error(\`POST /v1/sync/backup expected 200, got \${backupResp.status}: \${backupText}\`);
+        }
+        const backupJson = JSON.parse(backupText);
+        if (backupJson.status !== "synced") {
+          throw new Error(\`Expected /v1/sync/backup status=synced, got: \${backupText}\`);
+        }
+        process.stdout.write(JSON.stringify(summary));
+      `,
+    });
+    expect(syncOut.status).toBe(0);
+
+    const oscrat = await oscratApiLogin();
+    const secretsToRedact = [
+      readSecretFile(TRIAGE_WEBHOOK_SECRET_FILE, 'TRIAGE_WEBHOOK_SECRET_FILE'),
+      readSecretFile(OSCRAT_PASS_FILE, 'OSCRAT_PASS_FILE'),
+      readSecretFile(INGEST_TOKEN_FILE, 'INGEST_TOKEN_FILE'),
+      readSecretFile(DTRACK_API_KEY_FILE, 'DTRACK_API_KEY_FILE'),
+    ];
+
+    // Verify OSCRAT TeamData entry crakit_backup_status.
+    const tdResp = await oscrat.request(
+      'GET',
+      `/api/teams/${OSCRAT_TEAM_SLUG}/data/crakit_backup_status`,
+      { headers: { Accept: 'application/json' } },
+    );
+    expect(tdResp.status, `Missing TeamData crakit_backup_status: ${tdResp.body}`).toBe(200);
+    const tdPayloadRaw = tdResp.json()?.data?.payload;
+    expect(typeof tdPayloadRaw).toBe('string');
+    const tdPayload = JSON.parse(tdPayloadRaw);
+    expect(tdPayload.status).toBe('ok');
+    expect(tdPayload.repository_scheme).toBe('s3');
+    expect(tdPayload.check_verified).toBe(true);
+    expect(tdPayload.databases).toEqual(['dtrack-db', 'oscrat-db']);
+    expect(tdPayload.detail).toBe('E2E sanitized backup retention check');
+    for (const sec of secretsToRedact) {
+      expect(tdResp.body).not.toContain(sec);
+    }
+
+    // Verify OSCRAT Backup and Evidence Retention Status documentation.
+    const docsResp = await oscrat.request('GET', `/api/teams/${OSCRAT_TEAM_SLUG}/documentation`, {
+      headers: { Accept: 'application/json' },
+    });
+    expect(docsResp.status).toBe(200);
+    const backupDoc = (docsResp.json()?.data || []).find(
+      (d) => d.title === 'Backup and Evidence Retention Status',
+    );
+    expect(backupDoc?.id, `Missing Backup and Evidence Retention Status doc in ${docsResp.body}`).toBeTruthy();
+
+    const docDetailResp = await oscrat.request(
+      'GET',
+      `/api/teams/${OSCRAT_TEAM_SLUG}/documentation/${backupDoc.id}`,
+      { headers: { Accept: 'application/json' } },
+    );
+    expect(docDetailResp.status).toBe(200);
+    const docContent = docDetailResp.json()?.data?.content || '';
+    expect(docContent).toContain('# Backup and Evidence Retention Status');
+    expect(docContent).toContain('`s3` (credentials omitted)');
+    expect(docContent).toContain('`true`');
+    expect(docContent).toContain('dtrack-db, oscrat-db');
+    expect(docContent).toContain('E2E sanitized backup retention check');
+    for (const sec of secretsToRedact) {
+      expect(docContent).not.toContain(sec);
+    }
   });
 
   test('renders synced vulnerability CVE-2026-99001 in OSCRAT UI', async ({ browser }) => {

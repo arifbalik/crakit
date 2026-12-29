@@ -90,10 +90,14 @@ Core projects (`--project=authelia-sso --project=core`):
 2. `tests/02-oscrat-ui.spec.mjs`: OSCRAT auto-bootstrapped admin and team verification, Authelia OIDC
    PKCE browser login, fresh-context credentials login, and team workspace rendering.
 3. `tests/03-product-and-release.spec.mjs`: `crakit product add`, CI release ingest (`POST /v1/release`
-   with SBOM and firmware), SeaweedFS SigV4 readback, and OSCRAT plus Dependency-Track UI verification.
+   with CycloneDX SBOM and firmware), raw SPDX 2.3 to CycloneDX 1.5 conversion with unregistered product
+   auto-creation, SeaweedFS SigV4 readback, OSCRAT attachments and Annex VII Release Evidence docs, and
+   OSCRAT plus Dependency-Track UI verification.
 4. `tests/04-webhook-triage.spec.mjs`: Live Dependency-Track v5 webhook delivery to `triage-bridge`,
    HMAC `GROUP_NEW_VULNERABLE_DEPENDENCY` fan-out, Art. 14 deadlines and drafts (`auto_submit: false`),
-   and OSCRAT API plus UI verification.
+   signed `PROJECT_AUDIT_CHANGE` VEX status updates, authenticated `POST /v1/sync` and
+   `POST /v1/sync/backup` (sanitized `TeamData` and backup retention docs), and OSCRAT API plus UI
+   verification.
 5. `tests/05-dtrack-ui.spec.mjs`: Dependency-Track `/api/v1/oidc/available` and browser OpenID Connect
    PKCE login to `/dashboard`.
 6. `tests/06-observability.spec.mjs`: `crakit-exporter` metrics, Prometheus scrape, VictoriaMetrics and
@@ -107,7 +111,7 @@ Core projects (`--project=authelia-sso --project=core`):
 Optional profile projects (`--project=profile-<name>`):
 
 - `tests/profile-ota.spec.mjs`: hawkBit artifact upload, distribution set, DDI polling, `ota-ddi` path
-  isolation, and hawkBit OIDC browser UI.
+  isolation, `POST /v1/release` (`hawkbit_type=app`) fan-out, and hawkBit OIDC browser UI.
 - `tests/profile-gitea.spec.mjs`: Gitea and Woodpecker server health, DB readiness, off-host
   `woodpecker-agent` enforcement, and Gitea browser UI.
 - `tests/profile-gitlab.spec.mjs`: GitLab readiness, Traefik HTTPS route, `gitlab-runner` health, and

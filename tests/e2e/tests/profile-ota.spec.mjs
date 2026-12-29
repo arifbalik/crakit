@@ -5,10 +5,14 @@ import {
   authStatePath,
   buildMultipartBody,
   CRA_DOMAIN,
+  HAS_CRAKIT_DIR,
   hasProfile,
   httpsRequest,
+  INGEST_TOKEN_FILE,
+  isServiceRunning,
   parseHawkbitCredentials,
   pollUntil,
+  readSecretFile,
   serviceUrl,
   sha256Hex,
 } from './helpers.mjs';
@@ -49,7 +53,7 @@ test.describe('hawkBit OTA profile (Management API, DDI, and UI)', () => {
       headers: mgmtHdrs,
       json: [
         {
-          name: 'demo-gw-os',
+          name: 'ota-e2e-os',
           version: '1.0.0',
           type: 'os',
           vendor: 'crakit-e2e',
@@ -65,7 +69,7 @@ test.describe('hawkBit OTA profile (Management API, DDI, and UI)', () => {
     const fwBytes = crypto.randomBytes(65536);
     const fwSha256 = sha256Hex(fwBytes);
     const mp = buildMultipartBody({}, [
-      { field: 'file', filename: 'demo-gw-1.0.0.raucb', contentType: 'application/octet-stream', data: fwBytes },
+      { field: 'file', filename: 'ota-e2e-1.0.0.raucb', contentType: 'application/octet-stream', data: fwBytes },
     ]);
     const upResp = await httpsRequest(`${mgmt}/rest/v1/softwaremodules/${smId}/artifacts`, {
       method: 'POST',
@@ -86,7 +90,7 @@ test.describe('hawkBit OTA profile (Management API, DDI, and UI)', () => {
       headers: mgmtHdrs,
       json: [
         {
-          name: 'demo-gw-release',
+          name: 'ota-e2e-release',
           version: '1.0.0',
           type: 'os',
           description: 'E2E distribution set',
@@ -109,20 +113,20 @@ test.describe('hawkBit OTA profile (Management API, DDI, and UI)', () => {
     const tgtResp = await httpsRequest(`${mgmt}/rest/v1/targets`, {
       method: 'POST',
       headers: mgmtHdrs,
-      json: [{ controllerId: 'demo-gw-001', name: 'Demo Gateway 001' }],
+      json: [{ controllerId: 'ota-e2e-001', name: 'OTA E2E Gateway 001' }],
     });
     expect(tgtResp.status, `Create target failed: ${tgtResp.body}`).toBe(201);
     const targetToken = tgtResp.json()[0]?.securityToken || '';
     expect(targetToken).toBeTruthy();
 
-    const assignResp = await httpsRequest(`${mgmt}/rest/v1/targets/demo-gw-001/assignedDS`, {
+    const assignResp = await httpsRequest(`${mgmt}/rest/v1/targets/ota-e2e-001/assignedDS`, {
       method: 'POST',
       headers: mgmtHdrs,
       json: { id: dsId },
     });
     expect(assignResp.status, `Assign DS failed: ${assignResp.body}`).toBe(200);
 
-    const ddiResp = await httpsRequest(`${ddi}/DEFAULT/controller/v1/demo-gw-001`, {
+    const ddiResp = await httpsRequest(`${ddi}/DEFAULT/controller/v1/ota-e2e-001`, {
       headers: { Authorization: `TargetToken ${targetToken}`, Accept: 'application/json' },
     });
     expect(ddiResp.status, `DDI poll failed: ${ddiResp.body}`).toBe(200);
@@ -133,6 +137,88 @@ test.describe('hawkBit OTA profile (Management API, DDI, and UI)', () => {
       headers: mgmtHdrs,
     });
     expect(blockedResp.status).toBe(404);
+  });
+
+  test('fans out POST /v1/release with hawkbit_type=app into hawkBit Software Module and Distribution Set', async () => {
+    test.skip(!hasProfile('ota'), 'ota profile not in CRA_PROFILES');
+    if (HAS_CRAKIT_DIR) {
+      test.skip(!isServiceRunning('triage-bridge'), 'triage-bridge service not running');
+    }
+
+    const ingestToken = readSecretFile(INGEST_TOKEN_FILE, 'INGEST_TOKEN_FILE');
+    const { basicAuth } = parseHawkbitCredentials();
+    const mgmt = serviceUrl('ota', '');
+    const mgmtHdrs = { Authorization: basicAuth, Accept: 'application/json' };
+
+    const product = 'zephyr-app-e2e';
+    const version = '1.2.0';
+    const filename = `${product}-${version}.bin`;
+    const fwBytes = crypto.randomBytes(32768);
+    const fwSha256 = sha256Hex(fwBytes);
+
+    const mp = buildMultipartBody(
+      {
+        product,
+        version,
+        vendor: 'crakit-e2e',
+        hawkbit_type: 'app',
+      },
+      [
+        { field: 'firmware', filename, contentType: 'application/octet-stream', data: fwBytes },
+      ],
+    );
+
+    const ingestResp = await httpsRequest(serviceUrl('ingest', '/v1/release'), {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${ingestToken}`,
+        'Content-Type': mp.contentType,
+        Accept: 'application/json',
+      },
+      body: mp.body,
+      timeoutMs: 60_000,
+    });
+    expect(ingestResp.status, `POST /v1/release failed: HTTP ${ingestResp.status}: ${ingestResp.body}`).toBe(201);
+    const ingestBody = ingestResp.json();
+    expect(ingestBody?.sha256?.[filename]).toBe(fwSha256);
+    expect(['created', 'exists'], `Unexpected hawkBit ingest result: ${ingestResp.body}`).toContain(
+      ingestBody?.results?.hawkbit,
+    );
+
+    // Verify Software Module (type=application) and uploaded artifact SHA-256 in hawkBit Management API.
+    const smResp = await httpsRequest(
+      `${mgmt}/rest/v1/softwaremodules?q=${encodeURIComponent(`name==${product}-app;version==${version}`)}`,
+      { headers: mgmtHdrs },
+    );
+    expect(smResp.status, `hawkBit SM query failed: ${smResp.body}`).toBe(200);
+    const sm = (smResp.json()?.content || []).find(
+      (m) => m.name === `${product}-app` && m.version === version,
+    );
+    expect(sm?.id, `Missing hawkBit Software Module ${product}-app@${version}: ${smResp.body}`).toBeTruthy();
+    expect(sm.type).toBe('application');
+    expect(sm.vendor).toBe('crakit-e2e');
+
+    const artResp = await httpsRequest(`${mgmt}/rest/v1/softwaremodules/${sm.id}/artifacts`, {
+      headers: mgmtHdrs,
+    });
+    expect(artResp.status, `hawkBit SM artifacts query failed: ${artResp.body}`).toBe(200);
+    const art = (artResp.json() || []).find(
+      (a) => a.providedFilename === filename || a.filename === filename,
+    );
+    expect(art?.hashes?.sha256, `Missing artifact ${filename} in ${artResp.body}`).toBe(fwSha256);
+
+    // Verify Distribution Set (type=app) linking the Software Module.
+    const dsResp = await httpsRequest(
+      `${mgmt}/rest/v1/distributionsets?q=${encodeURIComponent(`name==${product}-release;version==${version}`)}`,
+      { headers: mgmtHdrs },
+    );
+    expect(dsResp.status, `hawkBit DS query failed: ${dsResp.body}`).toBe(200);
+    const ds = (dsResp.json()?.content || []).find(
+      (d) => d.name === `${product}-release` && d.version === version,
+    );
+    expect(ds?.id, `Missing hawkBit Distribution Set ${product}-release@${version}: ${dsResp.body}`).toBeTruthy();
+    expect(ds.type).toBe('app');
+    expect((ds.modules || []).some((m) => m.id === sm.id)).toBe(true);
   });
 
   test('authenticates via Authelia OIDC and loads hawkBit UI cleanly', async ({ browser }) => {

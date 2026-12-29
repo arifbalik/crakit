@@ -126,7 +126,10 @@ jobs:
                 tests/e2e/tests/profile-gitea.spec.mjs)
                   gitea=true
                   ;;
-                Dockerfile|go.mod|cmd/*|internal/cli/sign*.go|internal/triage/signing*.go|internal/triage/server*.go|config/openbao/*|tests/e2e/tests/profile-signing.spec.mjs)
+                Dockerfile|go.mod|cmd/*|internal/triage/server*.go)
+                  ota=true; signing=true
+                  ;;
+                internal/cli/sign*.go|internal/triage/signing*.go|config/openbao/*|tests/e2e/tests/profile-signing.spec.mjs)
                   signing=true
                   ;;
                 host/with-secrets.sh|tests/e2e/tests/profile-oscrat-worker.spec.mjs)
@@ -186,8 +189,9 @@ jobs:
           CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o "$RUNNER_TEMP/crakit" ./cmd/crakit
           sudo install -m 0755 "$RUNNER_TEMP/crakit" /usr/local/bin/crakit
           rm -f "$RUNNER_TEMP/crakit"
+          docker build -t crakit:local .
 
-          echo "127.0.0.1 ${CRA_DOMAIN} auth.${CRA_DOMAIN} ota.${CRA_DOMAIN} ota-ui.${CRA_DOMAIN} ota-ddi.${CRA_DOMAIN}" \
+          echo "127.0.0.1 ${CRA_DOMAIN} auth.${CRA_DOMAIN} ingest.${CRA_DOMAIN} ota.${CRA_DOMAIN} ota-ui.${CRA_DOMAIN} ota-ddi.${CRA_DOMAIN}" \
             | sudo tee -a /etc/hosts >/dev/null
           cat > docker-compose.override.yml <<'YAML'
           services:
@@ -209,6 +213,8 @@ jobs:
             secrets/authelia-storage.key \
             secrets/authelia-oidc-hmac.secret \
             secrets/hawkbit-db.pass \
+            secrets/ingest.token \
+            secrets/triage-webhook.secret \
             secrets/step-ca-init-password; do
             [ -s "$f" ] && printf '::add-mask::%s\n' "$(tr -d '\r\n' < "$f")"
           done
@@ -243,10 +249,15 @@ jobs:
             sudo apt-get update -qq && sudo apt-get install -y -qq libnss3-tools
           fi
 
-          docker compose --profile local-ca --profile sso --profile ota up -d traefik authelia hawkbit-db hawkbit hawkbit-ui
+          docker compose --profile local-ca --profile sso --profile ota up -d traefik authelia hawkbit-db hawkbit hawkbit-ui triage-bridge
           for i in $(seq 1 60); do
             curl -sfS --cacert ./secrets/tls/ca.crt "https://auth.${CRA_DOMAIN}/api/health" >/dev/null 2>&1 && break
             [ "$i" -eq 60 ] && { echo "ERROR: Authelia not ready" >&2; exit 1; }
+            sleep 2
+          done
+          for i in $(seq 1 30); do
+            docker compose exec -T triage-bridge /crakit health http://127.0.0.1:8090/health >/dev/null 2>&1 && break
+            [ "$i" -eq 30 ] && { echo "ERROR: triage-bridge not ready" >&2; exit 1; }
             sleep 2
           done
 
@@ -266,7 +277,7 @@ jobs:
         run: |
           docker compose --profile local-ca --profile sso --profile ota ps -a || true
           docker compose --profile local-ca --profile sso --profile ota logs --no-color --tail=200 hawkbit || true
-          docker compose --profile local-ca --profile sso --profile ota logs --no-color --tail=80 hawkbit-ui hawkbit-db authelia traefik step-ca || true
+          docker compose --profile local-ca --profile sso --profile ota logs --no-color --tail=80 hawkbit-ui hawkbit-db authelia traefik triage-bridge step-ca || true
 
       - name: Upload Playwright failure artifacts
         if: failure() && steps.checkout.outcome == 'success'

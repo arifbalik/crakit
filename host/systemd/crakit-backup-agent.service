@@ -1,0 +1,18 @@
+[Unit]
+Description=crakit host backup agent (Unix socket RPC for Admin Web UI)
+After=docker.service local-fs.target
+Wants=docker.service
+ConditionFileIsExecutable=/usr/local/bin/crakit
+
+[Service]
+Type=simple
+WorkingDirectory=__CRAKIT_DIR__
+Environment=PATH=/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+ExecStart=/usr/bin/env crakit backup-agent --root __CRAKIT_DIR__ --socket __CRAKIT_DIR__/data/run/backup-agent.sock --token-file __CRAKIT_DIR__/secrets/backup-agent.token
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

@@ -43,6 +43,7 @@ func RunInit(root string) error {
 	}{
 		{"data/pg_dumps", 0o700},
 		{"data/box-sbom", 0o755},
+		{"data/run", 0o755},
 		{"secrets", 0o700},
 		{"secrets/tls", 0o700},
 	} {
@@ -86,6 +87,7 @@ func RunInit(root string) error {
 		{"gitlab-root.pass", randHex(16), 0o400},
 		{"ingest.token", randHex(32), 0o444},
 		{"sign.token", randHex(32), 0o444},
+		{"backup-agent.token", randHex(32), 0o444},
 		{"authelia-jwt.secret", randHex(32), 0o444},
 		{"authelia-session.secret", randHex(32), 0o444},
 		{"authelia-storage.key", randHex(32), 0o444},

@@ -348,7 +348,8 @@ jobs:
             /etc/systemd/system/crakit-input-fw.service \
             /etc/systemd/system/crakit-firewall.service \
             /etc/systemd/system/crakit-backup.service \
-            /etc/systemd/system/crakit-backup.timer
+            /etc/systemd/system/crakit-backup.timer \
+            /etc/systemd/system/crakit-backup-agent.service
 
       - name: "8. Post-apply bootstrap-host.sh --check (expect zero MISSING)"
         run: |

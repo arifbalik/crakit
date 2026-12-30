@@ -111,3 +111,84 @@ func TestBackupShUnsetRepositoryFails(t *testing.T) {
 		t.Fatalf("stub docker was invoked before the repository check:\n%s", out)
 	}
 }
+
+func runBackupShArgs(t *testing.T, args []string, presetEnv []string) (string, int) {
+	t.Helper()
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "host"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	repoRoot, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	script, err := os.ReadFile(filepath.Join(repoRoot, "host", "backup.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "host", "backup.sh"), script, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stubDir := filepath.Join(root, "stub")
+	if err := os.MkdirAll(stubDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stubLog := filepath.Join(root, "docker.log")
+	stub := "#!/usr/bin/env bash\nprintf '%s\\n' \"$*\" >> \"$STUB_LOG\"\nexit 0\n"
+	if err := os.WriteFile(filepath.Join(stubDir, "docker"), []byte(stub), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmdArgs := append([]string{filepath.Join(root, "host", "backup.sh")}, args...)
+	cmd := exec.Command("bash", cmdArgs...)
+	cmd.Dir = root
+	cmd.Env = append([]string{
+		"PATH=" + stubDir + string(os.PathListSeparator) + os.Getenv("PATH"),
+		"STUB_LOG=" + stubLog,
+		"HOME=" + root,
+	}, presetEnv...)
+	out, err := cmd.CombinedOutput()
+	code := 0
+	if exitErr, ok := err.(*exec.ExitError); ok {
+		code = exitErr.ExitCode()
+	} else if err != nil {
+		t.Fatalf("run backup.sh: %v", err)
+	}
+	logged, _ := os.ReadFile(stubLog)
+	return string(out) + "\n--- stub docker log ---\n" + string(logged), code
+}
+
+func TestBackupShCheckOnlySnapshotsAndRetentionPrune(t *testing.T) {
+	baseEnv := []string{
+		"RESTIC_REPOSITORY=s3:https://bak.example.invalid/repo",
+		"RESTIC_PASSWORD=secret-pass",
+	}
+
+	out, code := runBackupShArgs(t, []string{"--check-only", "--check-subset", "10%"}, baseEnv)
+	if code != 0 {
+		t.Fatalf("--check-only failed (%d):\n%s", code, out)
+	}
+	if !strings.Contains(out, "restic check --read-data-subset=10%") || strings.Contains(out, "restic backup") {
+		t.Fatalf("unexpected --check-only docker invocations:\n%s", out)
+	}
+
+	out, code = runBackupShArgs(t, []string{"--snapshots-json"}, baseEnv)
+	if code != 0 {
+		t.Fatalf("--snapshots-json failed (%d):\n%s", code, out)
+	}
+	if !strings.Contains(out, "restic snapshots --json") {
+		t.Fatalf("unexpected --snapshots-json docker invocations:\n%s", out)
+	}
+
+	pruneEnv := append(append([]string{}, baseEnv...),
+		"BACKUP_PRUNE=true",
+		"BACKUP_KEEP_DAILY=14",
+		"BACKUP_KEEP_YEARLY=5",
+	)
+	out, code = runBackupShArgs(t, nil, pruneEnv)
+	if code != 0 {
+		t.Fatalf("retention prune backup failed (%d):\n%s", code, out)
+	}
+	if !strings.Contains(out, "restic forget --prune --keep-daily 14 --keep-yearly 5") {
+		t.Fatalf("expected restic forget --prune call in docker log:\n%s", out)
+	}
+}

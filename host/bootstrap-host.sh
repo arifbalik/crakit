@@ -167,7 +167,8 @@ check_files() {
     /etc/systemd/system/crakit-input-fw.service \
     /etc/systemd/system/crakit-firewall.service \
     /etc/systemd/system/crakit-backup.service \
-    /etc/systemd/system/crakit-backup.timer; do
+    /etc/systemd/system/crakit-backup.timer \
+    /etc/systemd/system/crakit-backup-agent.service; do
     if [ -e "$f" ]; then
       echo "OK: $f installed."
     else
@@ -345,9 +346,12 @@ install -m 0644 "${SCRIPT_DIR}/systemd/crakit-firewall.service" /etc/systemd/sys
 sed "s|__CRAKIT_DIR__|${CRAKIT_DIR}|g" "${SCRIPT_DIR}/systemd/crakit-backup.service" > /etc/systemd/system/crakit-backup.service
 chmod 0644 /etc/systemd/system/crakit-backup.service
 install -m 0644 "${SCRIPT_DIR}/systemd/crakit-backup.timer" /etc/systemd/system/crakit-backup.timer
+sed "s|__CRAKIT_DIR__|${CRAKIT_DIR}|g" "${SCRIPT_DIR}/systemd/crakit-backup-agent.service" > /etc/systemd/system/crakit-backup-agent.service
+chmod 0644 /etc/systemd/system/crakit-backup-agent.service
 
 systemctl daemon-reload
 systemctl enable crakit-firewall.service
+systemctl enable crakit-backup-agent.service
 if systemctl is-active --quiet docker; then
   systemctl restart crakit-firewall.service || true
 fi
@@ -376,6 +380,7 @@ if [ "$HOST_ONLY" != "true" ]; then
   )
   echo "Re-applying DOCKER-USER firewall for active Compose bridge networks..."
   /usr/local/sbin/crakit-apply-firewall.sh
+  systemctl restart crakit-backup-agent.service || true
 fi
 
 echo

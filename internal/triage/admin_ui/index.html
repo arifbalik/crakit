@@ -1,0 +1,402 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>crakit Admin</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%233b82f6'/%3E%3Ctext x='16' y='21' font-family='sans-serif' font-size='14' font-weight='700' fill='white' text-anchor='middle'%3ECK%3C/text%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/admin/app.css">
+</head>
+<body>
+  <div id="login-view" class="login-shell hidden" aria-label="Admin sign in">
+    <div class="login-card">
+      <div class="brand-row">
+        <span class="brand-mark">CK</span>
+        <div>
+          <h1>crakit Admin</h1>
+          <p id="login-domain" class="muted">EU CRA Appliance Console</p>
+        </div>
+      </div>
+      <p id="login-hint" class="muted small">Sign in with operator credentials from <code>secrets/admin-ui.pass</code>.</p>
+      <form id="login-form" autocomplete="off">
+        <label for="login-username">Username</label>
+        <input id="login-username" name="username" type="text" value="admin" required autocomplete="username">
+        <label for="login-password">Password</label>
+        <input id="login-password" name="password" type="password" required autocomplete="current-password">
+        <div id="login-error" class="alert alert-error hidden" role="alert"></div>
+        <button id="login-submit" type="submit" class="btn btn-primary btn-block">Sign in</button>
+      </form>
+    </div>
+  </div>
+
+  <div id="app-view" class="app-shell hidden">
+    <header class="topbar">
+      <div class="topbar-left">
+        <span class="brand-mark">CK</span>
+        <div>
+          <div class="topbar-title">crakit Admin</div>
+          <div id="topbar-domain" class="muted small">cra.local</div>
+        </div>
+      </div>
+      <nav class="tabs" role="tablist" aria-label="Admin sections">
+        <button class="tab active" data-tab="overview" role="tab" aria-selected="true">Overview &amp; OSCRAT</button>
+        <button class="tab" data-tab="signing" role="tab" aria-selected="false">Signing &amp; OpenBao</button>
+        <button class="tab" data-tab="backups" role="tab" aria-selected="false">Backups</button>
+      </nav>
+      <div class="topbar-right">
+        <span id="user-badge" class="pill pill-neutral">admin</span>
+        <button id="refresh-all-btn" type="button" class="btn btn-ghost">Refresh</button>
+        <button id="logout-btn" type="button" class="btn btn-ghost hidden">Sign out</button>
+      </div>
+    </header>
+
+    <div id="toast-banner" class="toast hidden" role="status" aria-live="polite"></div>
+
+    <main class="main-content">
+      <!-- OVERVIEW & OSCRAT -->
+      <section id="tab-overview" class="tab-panel">
+        <div class="grid-3">
+          <div class="stat-card">
+            <div class="stat-label">OpenBao KMS</div>
+            <div id="ov-openbao-state" class="stat-value">Checking...</div>
+            <div id="ov-openbao-sub" class="muted small">Signing status</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-label">Encrypted Backups</div>
+            <div id="ov-backup-state" class="stat-value">Checking...</div>
+            <div id="ov-backup-sub" class="muted small">Host backup agent</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-label">CRA Art. 14 Incidents</div>
+            <div id="ov-kev-state" class="stat-value">0</div>
+            <div id="ov-kev-sub" class="muted small">0 total events, 0 queued retries</div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>OSCRAT Provisioning &amp; Sync</h2>
+              <p class="muted small">Bootstrap the initial OSCRAT admin user/team or trigger an immediate Dependency-Track and hawkBit sync.</p>
+            </div>
+            <div class="btn-group">
+              <button id="oscrat-bootstrap-btn" type="button" class="btn btn-secondary">Bootstrap OSCRAT</button>
+              <button id="oscrat-sync-btn" type="button" class="btn btn-primary">Run Full Sync</button>
+            </div>
+          </div>
+          <div class="kv-grid" id="oscrat-meta"></div>
+          <pre id="oscrat-sync-output" class="code-box hidden"></pre>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2>Appliance Services</h2>
+          </div>
+          <div id="service-links" class="service-grid"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2>Active CRA Art. 14 Deadlines</h2>
+            <span class="muted small">ENISA filings remain human-reviewed (<code>auto_submit: false</code>)</span>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>CVE</th>
+                  <th>Product</th>
+                  <th>Version</th>
+                  <th>24h Early Warning</th>
+                  <th>72h Notification</th>
+                  <th>14d Final Report</th>
+                </tr>
+              </thead>
+              <tbody id="deadlines-tbody">
+                <tr><td colspan="6" class="muted">No active KEV deadlines recorded.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- SIGNING & OPENBAO -->
+      <section id="tab-signing" class="tab-panel hidden">
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-head">
+              <h2>OpenBao Seal Status</h2>
+              <span id="seal-pill" class="pill pill-neutral">Unknown</span>
+            </div>
+            <div id="seal-details" class="kv-grid"></div>
+            <div id="seal-progress-wrap" class="progress-wrap hidden">
+              <div class="progress-label">
+                <span>Unseal share progress</span>
+                <span id="seal-progress-text">0 / 1</span>
+              </div>
+              <div class="progress-track">
+                <div id="seal-progress-bar" class="progress-fill"></div>
+              </div>
+            </div>
+            <div id="seal-error" class="alert alert-warn hidden"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h2>Shamir Unseal</h2>
+            </div>
+            <p class="muted small">
+              Submit a Shamir unseal key share after a host reboot to re-enable <code>POST /v1/sign</code>.
+              Keys are sent over HTTPS directly to OpenBao and are never saved or logged.
+            </p>
+            <form id="unseal-form" autocomplete="off">
+              <label for="unseal-key-input">Unseal Key Share</label>
+              <input id="unseal-key-input" type="password" placeholder="Base64 or hex Shamir key share" autocomplete="off" spellcheck="false">
+              <div class="btn-group">
+                <button id="unseal-submit-btn" type="submit" class="btn btn-primary">Submit Unseal Share</button>
+                <button id="unseal-reset-btn" type="button" class="btn btn-ghost">Reset Progress</button>
+              </div>
+            </form>
+            <div id="unseal-feedback" class="alert hidden"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>Transit Signing Keys</h2>
+              <p id="keys-note" class="muted small">Non-exportable keys managed by OpenBao Transit KMS.</p>
+            </div>
+            <form id="key-lookup-form" class="inline-form">
+              <input id="key-lookup-input" type="text" placeholder="Inspect key by name (e.g. demo-fw)" aria-label="Inspect key by name">
+              <button type="submit" class="btn btn-secondary">Inspect Key</button>
+            </form>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Key</th>
+                  <th>Type</th>
+                  <th>Latest</th>
+                  <th>Min Verify</th>
+                  <th>Exportable</th>
+                  <th>Auto-Rotate</th>
+                  <th>SHA-256 Hash</th>
+                  <th>Public Key</th>
+                </tr>
+              </thead>
+              <tbody id="keys-tbody">
+                <tr><td colspan="8" class="muted">No Transit keys loaded.</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div id="pubkey-viewer" class="pubkey-box hidden">
+            <div class="pubkey-head">
+              <strong id="pubkey-title">Public Key</strong>
+              <div class="btn-group">
+                <button id="pubkey-copy-btn" type="button" class="btn btn-secondary btn-sm">Copy</button>
+                <button id="pubkey-close-btn" type="button" class="btn btn-ghost btn-sm">Close</button>
+              </div>
+            </div>
+            <pre id="pubkey-content" class="code-box"></pre>
+            <div id="pubkey-versions" class="muted small"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2>Recent Signing Audit Log</h2>
+            <button id="audit-refresh-btn" type="button" class="btn btn-ghost btn-sm">Reload</button>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Time (UTC)</th>
+                  <th>Action</th>
+                  <th>Key</th>
+                  <th>Version</th>
+                  <th>Status</th>
+                  <th>Details / Items</th>
+                </tr>
+              </thead>
+              <tbody id="audit-tbody">
+                <tr><td colspan="6" class="muted">No signing or unseal events recorded yet.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- BACKUPS -->
+      <section id="tab-backups" class="tab-panel hidden">
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>Backup Status &amp; Controls</h2>
+              <p class="muted small">Managed via the host-side <code>crakit-backup-agent</code> Unix socket. <code>RESTIC_PASSWORD</code> is never exposed to the browser.</p>
+            </div>
+            <span id="backup-agent-pill" class="pill pill-neutral">Checking...</span>
+          </div>
+          <div id="backup-warnings" class="alert alert-warn hidden"></div>
+          <div id="backup-disconnected" class="alert alert-warn hidden">
+            Host backup agent is not connected. On the appliance host, ensure <code>crakit-backup-agent.service</code> is enabled and running
+            (<code>sudo systemctl enable --now crakit-backup-agent.service</code>).
+          </div>
+          <div id="backup-status-grid" class="kv-grid"></div>
+          <div class="action-bar">
+            <button id="backup-run-btn" type="button" class="btn btn-primary">Run Backup Now</button>
+            <div class="inline-form">
+              <label for="backup-check-subset" class="sr-only">Check subset</label>
+              <select id="backup-check-subset" aria-label="Integrity check data subset">
+                <option value="5%">5% subset</option>
+                <option value="10%">10% subset</option>
+                <option value="25%">25% subset</option>
+                <option value="100%">100% full read</option>
+              </select>
+              <button id="backup-check-btn" type="button" class="btn btn-secondary">Run Restic Check</button>
+            </div>
+            <button id="backup-snapshots-btn" type="button" class="btn btn-ghost">Load Snapshots</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2>Repository, Schedule &amp; Retention</h2>
+          </div>
+          <form id="backup-config-form" autocomplete="off">
+            <div class="grid-2">
+              <div>
+                <label for="cfg-repo-preset">Target Helper</label>
+                <select id="cfg-repo-preset">
+                  <option value="">Choose example format...</option>
+                  <option value="/mnt/usb-backup/crakit">Mounted USB / external drive (/mnt/usb-backup/crakit)</option>
+                  <option value="s3:https://s3.example.com/crakit-backups">S3 / Object Lock (s3:https://...)</option>
+                  <option value="sftp:backup@backup.example.com:/srv/crakit">SFTP (sftp:user@host:/path)</option>
+                  <option value="rest:https://backup.example.com:8000/crakit">Restic rest-server (rest:https://...)</option>
+                </select>
+              </div>
+              <div>
+                <label for="cfg-repo">Restic Repository (<code>RESTIC_REPOSITORY</code>)</label>
+                <input id="cfg-repo" type="text" placeholder="s3:https://..., sftp:..., rest:..., or /mnt/usb-backup/crakit" required>
+              </div>
+            </div>
+
+            <div class="grid-2">
+              <div>
+                <label for="cfg-password">Restic Repository Password (write-only)</label>
+                <input id="cfg-password" type="password" placeholder="Leave blank to keep existing RESTIC_PASSWORD" autocomplete="new-password">
+              </div>
+              <div>
+                <label for="cfg-cal-preset">Timer Cadence Preset</label>
+                <select id="cfg-cal-preset">
+                  <option value="">Custom schedule</option>
+                  <option value="*-*-* 03:15:00 UTC">Daily at 03:15 UTC</option>
+                  <option value="*-*-* 00/12:15:00 UTC">Twice daily (every 12h)</option>
+                  <option value="*-*-* 00/6:15:00 UTC">Every 6 hours</option>
+                  <option value="Sun *-*-* 03:15:00 UTC">Weekly (Sunday 03:15 UTC)</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="grid-2">
+              <div>
+                <label for="cfg-calendar">systemd <code>OnCalendar</code> Expression</label>
+                <input id="cfg-calendar" type="text" value="*-*-* 03:15:00 UTC" required>
+              </div>
+              <div class="checkbox-align">
+                <label class="checkbox-label">
+                  <input id="cfg-timer-enabled" type="checkbox">
+                  <span>Enable <code>crakit-backup.timer</code> scheduled runs</span>
+                </label>
+              </div>
+            </div>
+
+            <div class="grid-4">
+              <div>
+                <label for="cfg-keep-daily">Keep Daily</label>
+                <input id="cfg-keep-daily" type="number" min="0" max="3650" value="14">
+              </div>
+              <div>
+                <label for="cfg-keep-weekly">Keep Weekly</label>
+                <input id="cfg-keep-weekly" type="number" min="0" max="3650" value="8">
+              </div>
+              <div>
+                <label for="cfg-keep-monthly">Keep Monthly</label>
+                <input id="cfg-keep-monthly" type="number" min="0" max="3650" value="12">
+              </div>
+              <div>
+                <label for="cfg-keep-yearly">Keep Yearly (CRA &ge; 5)</label>
+                <input id="cfg-keep-yearly" type="number" min="0" max="3650" value="5">
+              </div>
+            </div>
+
+            <div class="checkbox-row">
+              <label class="checkbox-label">
+                <input id="cfg-prune-enabled" type="checkbox">
+                <span>Run <code>restic forget --prune</code> after backup (leave unchecked for append-only / Object Lock targets)</span>
+              </label>
+            </div>
+
+            <div class="btn-group">
+              <button id="backup-save-btn" type="submit" class="btn btn-primary">Save Backup Configuration</button>
+            </div>
+            <div id="backup-config-feedback" class="alert hidden"></div>
+          </form>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2>Snapshot History</h2>
+            <span id="snapshots-count" class="muted small">Not loaded</span>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Snapshot</th>
+                  <th>Time</th>
+                  <th>Hostname</th>
+                  <th>Paths</th>
+                  <th>Tags</th>
+                </tr>
+              </thead>
+              <tbody id="snapshots-tbody">
+                <tr><td colspan="5" class="muted">Click "Load Snapshots" to query the Restic repository.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2>Recent Backup Jobs &amp; Logs</h2>
+            <button id="backup-logs-btn" type="button" class="btn btn-ghost btn-sm">Refresh Logs</button>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Job</th>
+                  <th>Action</th>
+                  <th>Status</th>
+                  <th>Started</th>
+                  <th>Finished</th>
+                  <th>Exit</th>
+                </tr>
+              </thead>
+              <tbody id="jobs-tbody">
+                <tr><td colspan="6" class="muted">No backup jobs recorded yet.</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <pre id="backup-log-box" class="code-box">No log output yet.</pre>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="/admin/app.js"></script>
+</body>
+</html>

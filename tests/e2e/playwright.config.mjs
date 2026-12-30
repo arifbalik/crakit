@@ -93,7 +93,7 @@ export default defineConfig({
     },
     {
       name: 'core',
-      testMatch: /0[2-7]-.*\.spec\.mjs/,
+      testMatch: /0[2-8]-.*\.spec\.mjs/,
       dependencies: ['authelia-sso'],
     },
     {

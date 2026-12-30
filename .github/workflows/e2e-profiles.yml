@@ -1031,7 +1031,7 @@ jobs:
           rm -f "$RUNNER_TEMP/crakit"
           docker build -t crakit:local .
 
-          echo "127.0.0.1 sign.${CRA_DOMAIN}" | sudo tee -a /etc/hosts >/dev/null
+          echo "127.0.0.1 admin.${CRA_DOMAIN} sign.${CRA_DOMAIN}" | sudo tee -a /etc/hosts >/dev/null
           cat > docker-compose.override.yml <<'YAML'
           services:
             traefik:
@@ -1041,7 +1041,7 @@ jobs:
           YAML
 
           crakit init
-          for f in secrets/sign.token secrets/ingest.token secrets/triage-webhook.secret secrets/step-ca-init-password; do
+          for f in secrets/sign.token secrets/ingest.token secrets/admin-ui.pass secrets/backup-agent.token secrets/triage-webhook.secret secrets/step-ca-init-password; do
             [ -s "$f" ] && printf '::add-mask::%s\n' "$(tr -d '\r\n' < "$f")"
           done
 

@@ -666,3 +666,55 @@ func TestWriteAutheliaUsersFileReplacesReadOnlyPlaceholder(t *testing.T) {
 		t.Fatalf("expected mode 0444, got %o", info.Mode().Perm())
 	}
 }
+
+func TestRenderAdminRouteAndAutheliaPolicy(t *testing.T) {
+	traefikTmpl, err := os.ReadFile(filepath.Join("..", "..", "config", "traefik", "dynamic.yml.tmpl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	autheliaTmpl, err := os.ReadFile(filepath.Join("..", "..", "config", "authelia", "configuration.yml.tmpl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	files := map[string]string{
+		"config/traefik/dynamic.yml.tmpl":                                  string(traefikTmpl),
+		"config/headscale/config.yaml.tmpl":                                "server_url: https://vpn.${CRA_DOMAIN}\n",
+		"config/authelia/configuration.yml.tmpl":                           string(autheliaTmpl),
+		"config/grafana/provisioning/dashboards/crakit-overview.json.tmpl": `{"panels":[{"id":100}]}`,
+		".env": "CRA_DOMAIN=lab.example\nCOMPOSE_PROFILES=sso\nSSO_ENABLED=true\n",
+	}
+	for rel, content := range files {
+		p := filepath.Join(root, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("CRA_ACTIVE_SERVICES", "triage-bridge,oscrat,dtrack")
+	if err := RunRenderAll(root); err != nil {
+		t.Fatalf("RunRenderAll failed: %v", err)
+	}
+	dyn, err := os.ReadFile(filepath.Join(root, "config", "traefik", "dynamic.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"Host(`admin.lab.example`)",
+		`"admin-allowlist"`,
+		`"authelia-auth"`,
+	} {
+		if !strings.Contains(string(dyn), want) {
+			t.Fatalf("rendered dynamic.yml missing %q", want)
+		}
+	}
+	authCfg, err := os.ReadFile(filepath.Join(root, "config", "authelia", "configuration.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(authCfg), `domain: "admin.lab.example"`) || !strings.Contains(string(authCfg), `subject: "group:admins"`) {
+		t.Fatalf("rendered authelia config missing admin group rule")
+	}
+}

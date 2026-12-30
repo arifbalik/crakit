@@ -17,7 +17,7 @@ When using the built-in `--profile local-ca` certificate authority (`step-ca`), 
 subdomains in `/etc/hosts` on your workstation:
 
 ```text
-127.0.0.1 cra.local grafana.cra.local oscrat.cra.local sbom.cra.local sbom-api.cra.local ingest.cra.local sign.cra.local auth.cra.local git.cra.local ci.cra.local ci-grpc.cra.local ota.cra.local ota-ui.cra.local ota-ddi.cra.local vpn.cra.local
+127.0.0.1 cra.local admin.cra.local grafana.cra.local oscrat.cra.local sbom.cra.local sbom-api.cra.local ingest.cra.local sign.cra.local auth.cra.local git.cra.local ci.cra.local ci-grpc.cra.local ota.cra.local ota-ui.cra.local ota-ddi.cra.local vpn.cra.local
 ```
 
 Import `./secrets/tls/ca.crt` into your OS or browser trust store, then open `https://sbom.cra.local`
@@ -38,7 +38,7 @@ the host targeting `https://127.0.0.1:443`:
 - Expose only machine endpoints (`ota-ddi.<domain>`, `ingest.<domain>`, and optionally
   `sign.<domain>`) directly without Cloudflare Access, relying on per-device hawkBit `TargetToken`,
   `CRA_INGEST_TOKEN`, and `CRA_SIGN_TOKEN`.
-- Keep admin UIs (`cra`, `grafana`, `ota-ui`, `ota`, `sbom`, `sbom-api`, `oscrat`, `auth`) off the
+- Keep admin UIs (`cra`, `admin`, `grafana`, `ota-ui`, `ota`, `sbom`, `sbom-api`, `oscrat`, `auth`) off the
   tunnel (LAN or Headscale VPN only) or gate them behind Cloudflare Access Zero Trust in addition to
   Authelia SSO.
 - Keep subdomains single-level (`*.<domain>`) so Cloudflare Universal SSL covers them automatically.

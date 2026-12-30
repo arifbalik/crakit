@@ -201,6 +201,15 @@ http:
       middlewares: ["sec-headers-api", "edge-ratelimit", "edge-bodylimit"]
       service: "triage-bridge"
 
+    # Unified operator admin web UI (LAN/VPN allowlist + optional Authelia SSO)
+    admin:
+      rule: "Host(`admin.${CRA_DOMAIN}`) && (Path(`/`) || PathPrefix(`/admin/`))"
+      entryPoints: ["websecure"]
+      tls:
+        options: default
+      middlewares: ["sec-headers", "admin-allowlist", "edge-ratelimit"${SSO_MIDDLEWARE}]
+      service: "triage-bridge"
+
   services:
     oscrat:
       loadBalancer:

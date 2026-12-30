@@ -129,7 +129,7 @@ jobs:
       - name: Configure /etc/hosts and bind Traefik to 127.0.0.1
         run: |
           set -euo pipefail
-          echo "127.0.0.1 ${CRA_DOMAIN} auth.${CRA_DOMAIN} grafana.${CRA_DOMAIN} oscrat.${CRA_DOMAIN} sbom.${CRA_DOMAIN} sbom-api.${CRA_DOMAIN} ingest.${CRA_DOMAIN} ci-grpc.${CRA_DOMAIN}" \
+          echo "127.0.0.1 ${CRA_DOMAIN} admin.${CRA_DOMAIN} auth.${CRA_DOMAIN} grafana.${CRA_DOMAIN} oscrat.${CRA_DOMAIN} sbom.${CRA_DOMAIN} sbom-api.${CRA_DOMAIN} ingest.${CRA_DOMAIN} ci-grpc.${CRA_DOMAIN}" \
             | sudo tee -a /etc/hosts >/dev/null
           cat > docker-compose.override.yml <<'YAML'
           services:
@@ -153,6 +153,8 @@ jobs:
             secrets/oscrat-admin.pass \
             secrets/triage-webhook.secret \
             secrets/ingest.token \
+            secrets/admin-ui.pass \
+            secrets/backup-agent.token \
             secrets/grafana-admin.pass \
             secrets/authelia-jwt.secret \
             secrets/authelia-session.secret \

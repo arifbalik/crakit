@@ -666,3 +666,31 @@ func TestWriteAutheliaUsersFileReplacesReadOnlyPlaceholder(t *testing.T) {
 		t.Fatalf("expected mode 0444, got %o", info.Mode().Perm())
 	}
 }
+
+func TestEnsureDTrackAutomationPermissions(t *testing.T) {
+	var granted []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/team":
+			_, _ = w.Write([]byte(`[{"uuid":"team-auto-1","name":"crakit-automation"}]`))
+		case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/v1/permission/"):
+			rest := strings.TrimPrefix(r.URL.Path, "/api/v1/permission/")
+			perm, team, _ := strings.Cut(rest, "/team/")
+			if team == "team-auto-1" {
+				granted = append(granted, perm)
+			}
+			w.WriteHeader(http.StatusOK)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	ensureDTrackAutomationPermissions(srv.Client(), srv.URL, "jwt")
+	got := strings.Join(granted, ",")
+	for _, want := range []string{"VIEW_POLICY_VIOLATION", "VULNERABILITY_ANALYSIS_UPDATE", "VULNERABILITY_ANALYSIS"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("expected permission %q to be granted, got %q", want, got)
+		}
+	}
+}

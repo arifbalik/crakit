@@ -98,9 +98,23 @@ Accepts `multipart/form-data`:
 
 ### `POST /v1/sync` and `POST /v1/sync/backup`
 
-Require `X-Triage-Token` matching `TRIAGE_WEBHOOK_SECRET_FILE`. `POST /v1/sync` runs an on-demand
-sync of Dependency-Track findings/VEX and hawkBit rollout history into OSCRAT. `POST /v1/sync/backup`
-records sanitized backup verification metadata in OSCRAT (called automatically by `host/backup.sh`).
+Require `X-Triage-Token` matching `TRIAGE_WEBHOOK_SECRET_FILE`. `POST /v1/sync` (also runnable from
+`https://admin.<domain>` or `crakit sync-oscrat`) runs an on-demand sync pass:
+
+1. Reverse VEX sync from OSCRAT back to Dependency-Track (`PUT /api/v1/analysis`) when an OSCRAT
+   vulnerability has been triaged further than Dependency-Track (`VERIFICATION` to `IN_TRIAGE`,
+   `REMEDIATION_DEVELOPMENT` to `EXPLOITABLE`, `RELEASE` to `RESOLVED`, `POST_RELEASE` to
+   `NOT_AFFECTED` or `FALSE_POSITIVE` with suppression).
+2. Dependency-Track findings, KEV/EPSS metadata, and VEX states into OSCRAT.
+3. Dependency-Track license, security, and operational policy violations into per-version OSCRAT
+   documentation (`Policy Violations (Dependency-Track)`) and automatic remediation tasks for
+   unsuppressed `FAIL` and `WARN` violations.
+4. Per-project Dependency-Track CycloneDX VEX exports (`<product>-<version>.vex.cdx.json`) attached
+   to OSCRAT product versions and replaced only when the canonical VEX content hash changes.
+5. hawkBit distribution sets and rollout history into per-product OSCRAT documentation.
+
+`POST /v1/sync/backup` records sanitized backup verification metadata in OSCRAT (called automatically
+by `host/backup.sh`).
 
 ### `POST /v1/sign` and `GET /v1/sign/keys/<key>`
 

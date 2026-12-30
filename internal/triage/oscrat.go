@@ -130,15 +130,22 @@ type BackupSyncPayload struct {
 
 // SyncSummary summarizes an on-demand or periodic OSCRAT synchronization pass.
 type SyncSummary struct {
-	DTrackProjects     int    `json:"dtrack_projects"`
-	DTrackFindings     int    `json:"dtrack_findings"`
-	DTrackSynced       int    `json:"dtrack_synced"`
-	DTrackStatus       string `json:"dtrack_status"`
-	HawkbitProducts    int    `json:"hawkbit_products"`
-	HawkbitDistSets    int    `json:"hawkbit_distribution_sets"`
-	HawkbitRollouts    int    `json:"hawkbit_rollouts"`
-	HawkbitStatus      string `json:"hawkbit_status"`
-	BootstrapAttempted bool   `json:"bootstrap_attempted"`
+	DTrackProjects         int    `json:"dtrack_projects"`
+	DTrackFindings         int    `json:"dtrack_findings"`
+	DTrackSynced           int    `json:"dtrack_synced"`
+	DTrackStatus           string `json:"dtrack_status"`
+	DTrackReverseVEXSynced int    `json:"dtrack_reverse_vex_synced"`
+	DTrackReverseVEXStatus string `json:"dtrack_reverse_vex_status,omitempty"`
+	DTrackPolicyViolations int    `json:"dtrack_policy_violations"`
+	DTrackPolicyTasks      int    `json:"dtrack_policy_tasks"`
+	DTrackPolicyStatus     string `json:"dtrack_policy_status,omitempty"`
+	DTrackVEXBundles       int    `json:"dtrack_vex_bundles"`
+	DTrackVEXBundleStatus  string `json:"dtrack_vex_bundle_status,omitempty"`
+	HawkbitProducts        int    `json:"hawkbit_products"`
+	HawkbitDistSets        int    `json:"hawkbit_distribution_sets"`
+	HawkbitRollouts        int    `json:"hawkbit_rollouts"`
+	HawkbitStatus          string `json:"hawkbit_status"`
+	BootstrapAttempted     bool   `json:"bootstrap_attempted"`
 }
 
 type OscratClient struct {
@@ -1208,11 +1215,17 @@ func (c *OscratClient) maybeUpdateExistingVulnLocked(base, vulnPath, vulnName st
 		}
 		curStatus := asString(v["status"])
 		curSeverity := asString(v["severity"])
-		if curStatus == wantStatus && curSeverity == wantSeverity && ev.ExistingVEXStatus == "" {
+		// Do not downgrade an OSCRAT vulnerability that was already triaged further during periodic sync;
+		// live DT PROJECT_AUDIT_CHANGE webhooks still take precedence immediately.
+		effectiveStatus := wantStatus
+		if ev.Source == "dependency-track-sync" && oscratStatusRank(curStatus) > oscratStatusRank(wantStatus) {
+			effectiveStatus = curStatus
+		}
+		if curStatus == effectiveStatus && curSeverity == wantSeverity && (ev.ExistingVEXStatus == "" || ev.Source == "dependency-track-sync") {
 			return "oscrat_exists"
 		}
 		upd := map[string]any{
-			"status":      wantStatus,
+			"status":      effectiveStatus,
 			"severity":    wantSeverity,
 			"description": wantDesc,
 		}
@@ -2466,7 +2479,12 @@ func RunFullSync(cfg Config, oscrat *OscratClient) SyncSummary {
 		summary.BootstrapAttempted = true
 		_ = oscrat.Bootstrap()
 	}
+	// Run OSCRAT -> DT reverse VEX sync before DT -> OSCRAT findings sync and VEX export
+	// so OSCRAT triage decisions are reflected in DT and in the exported CycloneDX VEX bundle.
+	summary.DTrackReverseVEXSynced, summary.DTrackReverseVEXStatus = SyncOscratVEXToDTrack(cfg, oscrat)
 	summary.DTrackProjects, summary.DTrackFindings, summary.DTrackSynced, summary.DTrackStatus = SyncDTrackFindings(cfg, oscrat)
+	summary.DTrackPolicyViolations, summary.DTrackPolicyTasks, summary.DTrackPolicyStatus = SyncDTrackPolicyViolations(cfg, oscrat)
+	summary.DTrackVEXBundles, summary.DTrackVEXBundleStatus = SyncDTrackVEXBundles(cfg, oscrat)
 	summary.HawkbitProducts, summary.HawkbitDistSets, summary.HawkbitRollouts, summary.HawkbitStatus = SyncHawkbitToOscrat(cfg, oscrat)
 	return summary
 }

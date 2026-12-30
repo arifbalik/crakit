@@ -20,6 +20,11 @@ authentication_backend:
 access_control:
   default_policy: one_factor
   rules:
+    - domain: "admin.${CRA_DOMAIN}"
+      subject: "group:admins"
+      policy: one_factor
+    - domain: "admin.${CRA_DOMAIN}"
+      policy: deny
     - domain: "ota-ddi.${CRA_DOMAIN}"
       policy: bypass
     - domain: "ingest.${CRA_DOMAIN}"

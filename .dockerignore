@@ -1,0 +1,8 @@
+.git
+.env
+data
+secrets
+local
+docs/local
+tests
+test-results

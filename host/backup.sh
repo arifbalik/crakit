@@ -13,8 +13,39 @@ set -euo pipefail
 umask 077
 
 ALLOW_LOCAL_DEV=false
-if [ "${1:-}" = "--allow-local-dev" ]; then
-  ALLOW_LOCAL_DEV=true
+MODE="backup"
+CHECK_SUBSET="${RESTIC_CHECK_SUBSET:-5%}"
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --allow-local-dev)
+      ALLOW_LOCAL_DEV=true
+      ;;
+    --check-only)
+      MODE="check"
+      ;;
+    --check-subset)
+      shift
+      CHECK_SUBSET="${1:?Missing value for --check-subset}"
+      ;;
+    --snapshots-json)
+      MODE="snapshots"
+      ;;
+    -h|--help)
+      echo "Usage: $0 [--allow-local-dev] [--check-only [--check-subset 5%]] [--snapshots-json]" >&2
+      exit 0
+      ;;
+    *)
+      echo "ERROR: Unknown argument: $1" >&2
+      exit 2
+      ;;
+  esac
+  shift
+done
+
+if ! [[ "$CHECK_SUBSET" =~ ^([1-9][0-9]?|100)%$ ]]; then
+  echo "ERROR: Invalid check subset '$CHECK_SUBSET' (expected 1%..100%)." >&2
+  exit 2
 fi
 
 cd "$(dirname "$0")/.."
@@ -84,10 +115,47 @@ case "$RESTIC_REPOSITORY" in
 esac
 
 if [ -z "${RESTIC_PASSWORD:-}" ]; then
+  if [ ! -t 0 ]; then
+    echo "ERROR: RESTIC_PASSWORD is unset and stdin is not interactive." >&2
+    exit 1
+  fi
   read -r -s -p "Enter RESTIC_PASSWORD: " RESTIC_PASSWORD
   echo
 fi
 export RESTIC_PASSWORD
+
+# Build common docker compose restic args (pass secrets by env name only, never in process args).
+RESTIC_ARGS=(--profile backup run --rm --entrypoint restic -e RESTIC_PASSWORD)
+for opt_var in AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_DEFAULT_REGION B2_ACCOUNT_ID B2_ACCOUNT_KEY AZURE_ACCOUNT_NAME AZURE_ACCOUNT_KEY; do
+  if [ -n "${!opt_var:-}" ]; then
+    RESTIC_ARGS+=(-e "$opt_var")
+  fi
+done
+case "$RESTIC_REPOSITORY" in
+  s3:*|sftp:*|rest:*|rclone:*|azure:*|gs:*|b2:*)
+    RESTIC_ARGS+=(-e RESTIC_REPOSITORY="$RESTIC_REPOSITORY")
+    ;;
+  /*|./*|../*)
+    [ -d "$RESTIC_REPOSITORY" ] || mkdir -p "$RESTIC_REPOSITORY"
+    if command -v realpath >/dev/null 2>&1; then
+      ABS_REPO="$(realpath -m "$RESTIC_REPOSITORY")"
+    else
+      ABS_REPO="$(cd "$RESTIC_REPOSITORY" && pwd)"
+    fi
+    RESTIC_ARGS+=(-v "${ABS_REPO}:/backup-repo" -e RESTIC_REPOSITORY="/backup-repo")
+    ;;
+esac
+
+if [ "$MODE" = "snapshots" ]; then
+  exec docker compose "${RESTIC_ARGS[@]}" restic snapshots --json
+fi
+
+if [ "$MODE" = "check" ]; then
+  echo "Verifying Restic repository integrity (${CHECK_SUBSET} data subset)..."
+  docker compose "${RESTIC_ARGS[@]}" restic check --read-data-subset="$CHECK_SUBSET"
+  echo "Check complete."
+  exit 0
+fi
 
 DUMP_DIR="${CRA_DATA_DIR:-./data}/pg_dumps"
 mkdir -p "$DUMP_DIR"
@@ -144,23 +212,6 @@ for svc in "${STATEFUL_SERVICES[@]}"; do
 done
 
 echo "Running Restic backup to $RESTIC_REPOSITORY ..."
-# Pass RESTIC_PASSWORD via env name only (avoids exposing secret in process args).
-RESTIC_ARGS=(--profile backup run --rm --entrypoint restic -e RESTIC_PASSWORD)
-case "$RESTIC_REPOSITORY" in
-  s3:*|sftp:*|rest:*|rclone:*|azure:*|gs:*|b2:*)
-    RESTIC_ARGS+=(-e RESTIC_REPOSITORY="$RESTIC_REPOSITORY")
-    ;;
-  /*|./*|../*)
-    [ -d "$RESTIC_REPOSITORY" ] || mkdir -p "$RESTIC_REPOSITORY"
-    if command -v realpath >/dev/null 2>&1; then
-      ABS_REPO="$(realpath -m "$RESTIC_REPOSITORY")"
-    else
-      ABS_REPO="$(cd "$RESTIC_REPOSITORY" && pwd)"
-    fi
-    RESTIC_ARGS+=(-v "${ABS_REPO}:/backup-repo" -e RESTIC_REPOSITORY="/backup-repo")
-    ;;
-esac
-
 # Includes ./secrets (TOKEN_ENCRYPTION_KEY/NEXTAUTH_SECRET/etc.), .env, and config/
 # encrypted inside Restic — ensure RESTIC_PASSWORD is escrowed off-box.
 docker compose "${RESTIC_ARGS[@]}" restic backup \
@@ -168,8 +219,30 @@ docker compose "${RESTIC_ARGS[@]}" restic backup \
   /src/seaweed /src/dtrack /src/step-ca /src/gitea /src/woodpecker \
   /src/hawkbit /src/headscale /src/openbao /src/box-sbom
 
-echo "Verifying Restic repository integrity (5% data subset)..."
-docker compose "${RESTIC_ARGS[@]}" restic check --read-data-subset=5%
+if [ "${BACKUP_PRUNE:-false}" = "true" ]; then
+  FORGET_ARGS=()
+  for pair in "daily:BACKUP_KEEP_DAILY" "weekly:BACKUP_KEEP_WEEKLY" "monthly:BACKUP_KEEP_MONTHLY" "yearly:BACKUP_KEEP_YEARLY"; do
+    unit="${pair%%:*}"
+    var="${pair#*:}"
+    val="${!var:-}"
+    if [ -n "$val" ]; then
+      if ! [[ "$val" =~ ^[0-9]+$ ]]; then
+        echo "ERROR: $var must be a non-negative integer, got '$val'." >&2
+        exit 1
+      fi
+      if [ "$val" -gt 0 ]; then
+        FORGET_ARGS+=("--keep-${unit}" "$val")
+      fi
+    fi
+  done
+  if [ "${#FORGET_ARGS[@]}" -gt 0 ]; then
+    echo "Applying Restic retention policy (${FORGET_ARGS[*]})..."
+    docker compose "${RESTIC_ARGS[@]}" restic forget --prune "${FORGET_ARGS[@]}"
+  fi
+fi
+
+echo "Verifying Restic repository integrity (${CHECK_SUBSET} data subset)..."
+docker compose "${RESTIC_ARGS[@]}" restic check --read-data-subset="$CHECK_SUBSET"
 
 if command -v crakit >/dev/null 2>&1; then
   BACKUP_SCHEME="external-mount"

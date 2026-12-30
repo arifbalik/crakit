@@ -712,6 +712,56 @@ func ensureDTrackOIDCAdminMapping(client *http.Client, apiURL, jwt string) {
 	}
 }
 
+var dtrackAutomationPermissions = []string{
+	"VIEW_PORTFOLIO",
+	"VIEW_VULNERABILITY",
+	"VIEW_POLICY_VIOLATION",
+	"VULNERABILITY_ANALYSIS",
+	"VULNERABILITY_ANALYSIS_READ",
+	"VULNERABILITY_ANALYSIS_UPDATE",
+	"BOM_UPLOAD",
+	"PROJECT_CREATION_UPLOAD",
+	"PORTFOLIO_MANAGEMENT_CREATE",
+}
+
+func grantDTrackTeamPermissions(client *http.Client, apiURL, jwt, teamUUID string) {
+	for _, perm := range dtrackAutomationPermissions {
+		preq, _ := http.NewRequest(http.MethodPost, apiURL+"/api/v1/permission/"+perm+"/team/"+teamUUID, nil)
+		preq.Header.Set("Authorization", "Bearer "+jwt)
+		if pr, err := client.Do(preq); err == nil {
+			_, _ = io.Copy(io.Discard, pr.Body)
+			pr.Body.Close()
+		}
+	}
+}
+
+func ensureDTrackAutomationPermissions(client *http.Client, apiURL, jwt string) {
+	req, _ := http.NewRequest(http.MethodGet, apiURL+"/api/v1/team", nil)
+	req.Header.Set("Authorization", "Bearer "+jwt)
+	resp, err := client.Do(req)
+	if err != nil {
+		return
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, resp.Body)
+		return
+	}
+	var teams []struct {
+		UUID string `json:"uuid"`
+		Name string `json:"name"`
+	}
+	if json.NewDecoder(resp.Body).Decode(&teams) != nil {
+		return
+	}
+	for _, t := range teams {
+		if t.Name == "crakit-automation" && t.UUID != "" {
+			grantDTrackTeamPermissions(client, apiURL, jwt, t.UUID)
+			return
+		}
+	}
+}
+
 func provisionDTrackAPIKey(root, domain string, dryRun bool) bool {
 	if dryRun {
 		fmt.Println("[dry-run] would mint Dependency-Track automation API key and configure triage-bridge webhook")
@@ -740,6 +790,7 @@ func provisionDTrackAPIKey(root, domain string, dryRun bool) bool {
 
 	keyPath := filepath.Join(root, "secrets", "dtrack-metrics.key")
 	if b, err := os.ReadFile(keyPath); err == nil && strings.TrimSpace(string(b)) != "" {
+		ensureDTrackAutomationPermissions(client, apiURL, jwt)
 		fmt.Println("Dependency-Track API key already populated in secrets/dtrack-metrics.key.")
 		return false
 	}
@@ -754,6 +805,7 @@ func provisionDTrackAPIKey(root, domain string, dryRun bool) bool {
 	if resp.StatusCode == http.StatusConflict {
 		_, _ = io.Copy(io.Discard, resp.Body)
 		resp.Body.Close()
+		ensureDTrackAutomationPermissions(client, apiURL, jwt)
 		fmt.Println("Dependency-Track team 'crakit-automation' already exists; populate secrets/dtrack-metrics.key if needed.")
 		return false
 	}
@@ -771,14 +823,7 @@ func provisionDTrackAPIKey(root, domain string, dryRun bool) bool {
 	if team.UUID == "" {
 		return false
 	}
-	for _, perm := range []string{"VIEW_PORTFOLIO", "VIEW_VULNERABILITY", "BOM_UPLOAD", "PROJECT_CREATION_UPLOAD", "PORTFOLIO_MANAGEMENT_CREATE"} {
-		preq, _ := http.NewRequest(http.MethodPost, apiURL+"/api/v1/permission/"+perm+"/team/"+team.UUID, nil)
-		preq.Header.Set("Authorization", "Bearer "+jwt)
-		if pr, err := client.Do(preq); err == nil {
-			_, _ = io.Copy(io.Discard, pr.Body)
-			pr.Body.Close()
-		}
-	}
+	grantDTrackTeamPermissions(client, apiURL, jwt, team.UUID)
 	kreq, _ := http.NewRequest(http.MethodPut, apiURL+"/api/v1/team/"+team.UUID+"/key", nil)
 	kreq.Header.Set("Authorization", "Bearer "+jwt)
 	kresp, err := client.Do(kreq)
@@ -1419,6 +1464,7 @@ func RunLogins(root string, out io.Writer) error {
 		rows = append(rows, loginRow{"Grafana", "https://grafana." + domain, "admin", readSecretValue(filepath.Join(secDir, "grafana-admin.pass"))})
 	}
 	rows = append(rows,
+		loginRow{"Admin UI", "https://admin." + domain, "admin", readSecretValue(filepath.Join(secDir, "admin-ui.pass"))},
 		loginRow{"Dependency-Track", "https://sbom." + domain, "admin", readSecretValue(filepath.Join(secDir, "dtrack-admin.pass"))},
 		loginRow{"OSCRAT", "https://oscrat." + domain, oscratEmail, readSecretValue(filepath.Join(secDir, "oscrat-admin.pass"))},
 	)

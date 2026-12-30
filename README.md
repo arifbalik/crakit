@@ -99,6 +99,7 @@ crakit check         # Validate host scripts, configs, Compose files, and tests
 crakit render        # Re-render service configs after editing .env
 crakit vex in out    # Convert OpenVEX advisories to CycloneDX VEX
 crakit sign keys     # Inspect and rotate signing keys
+crakit backup-agent  # Run host backup agent for https://admin.<domain>
 ./host/backup.sh     # Run an encrypted off-box backup
 ```
 

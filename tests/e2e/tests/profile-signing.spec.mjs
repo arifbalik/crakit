@@ -379,6 +379,57 @@ test.describe('OpenBao Transit KMS signing profile', () => {
         verifyEd25519DigestSignature(v2DigestBytes, v2Sign.signature, keyV1.public_key_pem),
         'Ed25519 v2 signature must NOT verify against retired v1 public key',
       ).toBe(false);
+
+      // 10. Verify Admin Web UI browser Shamir unseal + key inspection + signing audit over HTTPS.
+      // Seal OpenBao first, then unseal it through POST /admin/api/signing/unseal with local session login.
+      const adminPass = readSecretFile(path.join(CRAKIT_DIR, 'secrets', 'admin-ui.pass'), 'admin-ui.pass');
+      baoExec(['bao', 'operator', 'seal'], { token: rootToken });
+
+      const loginResp = await httpsRequest(serviceUrl('admin', '/admin/api/login'), {
+        method: 'POST',
+        headers: { 'X-Requested-With': 'crakit-admin', Accept: 'application/json' },
+        json: { username: 'admin', password: adminPass },
+      });
+      expect(loginResp.status, `Admin UI login failed: ${loginResp.body}`).toBe(200);
+      const rawSetCookie = loginResp.headers['set-cookie'];
+      const cookieVal = (Array.isArray(rawSetCookie) ? rawSetCookie[0] : rawSetCookie || '').split(';')[0];
+      expect(cookieVal).toContain('crakit_admin_session=');
+
+      const adminHeaders = {
+        Cookie: cookieVal,
+        'X-Requested-With': 'crakit-admin',
+        Accept: 'application/json',
+      };
+
+      const sealedStatusResp = await httpsRequest(serviceUrl('admin', '/admin/api/signing/status'), {
+        headers: adminHeaders,
+      });
+      expect(sealedStatusResp.status).toBe(200);
+      expect(sealedStatusResp.json()?.seal?.sealed).toBe(true);
+
+      const unsealResp = await httpsRequest(serviceUrl('admin', '/admin/api/signing/unseal'), {
+        method: 'POST',
+        headers: adminHeaders,
+        json: { key: unsealKey },
+      });
+      expect(unsealResp.status, `Admin UI unseal failed: ${unsealResp.body}`).toBe(200);
+      expect(unsealResp.json()?.seal?.sealed).toBe(false);
+      expect(unsealResp.body).not.toContain(unsealKey);
+
+      const adminAuditResp = await httpsRequest(serviceUrl('admin', '/admin/api/signing/audit'), {
+        headers: adminHeaders,
+      });
+      expect(adminAuditResp.status).toBe(200);
+      expect(adminAuditResp.body).not.toContain(unsealKey);
+      const auditEntries = adminAuditResp.json()?.entries || [];
+      expect(auditEntries.some((e) => e.action === 'unseal' && e.status === 'unsealed')).toBe(true);
+      expect(auditEntries.some((e) => e.action === 'sign' && e.key === 'demo-fw')).toBe(true);
+
+      const adminKeyResp = await httpsRequest(serviceUrl('admin', '/admin/api/signing/keys?key=demo-fw'), {
+        headers: adminHeaders,
+      });
+      expect(adminKeyResp.status).toBe(200);
+      expect(adminKeyResp.json()?.keys?.[0]?.latest_version).toBe(2);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

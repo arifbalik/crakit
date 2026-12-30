@@ -430,7 +430,25 @@ func parseJSONSignItem(item signBatchItem, hashAlg string) (signWorkItem, error)
 	}
 }
 
-func registerSigningRoutes(mux *http.ServeMux, cfg Config, maxIngest int64) {
+func summarizeAuditItems(items []signWorkItem) []string {
+	out := make([]string, 0, min(len(items), 10))
+	for i, it := range items {
+		if i >= 10 {
+			out = append(out, fmt.Sprintf("+%d more", len(items)-10))
+			break
+		}
+		if it.Name != "" {
+			out = append(out, it.Name)
+		} else if len(it.DigestHex) >= 16 {
+			out = append(out, "digest:"+it.DigestHex[:16]+"...")
+		} else {
+			out = append(out, "payload")
+		}
+	}
+	return out
+}
+
+func registerSigningRoutes(mux *http.ServeMux, cfg Config, store *Store, maxIngest int64) {
 	mux.HandleFunc("/v1/sign/keys/", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method_not_allowed"})
@@ -706,6 +724,15 @@ func registerSigningRoutes(mux *http.ServeMux, cfg Config, maxIngest int64) {
 		for _, it := range items {
 			sigRes, err := openBaoSign(cfg, keyName, it.InputB64, it.Prehashed, hashAlg, sigAlg, marshalAlg)
 			if err != nil {
+				store.RecordSigningAudit(SigningAuditEntry{
+					Action:        "sign",
+					Key:           keyName,
+					HashAlgorithm: hashAlg,
+					ItemCount:     len(items),
+					Items:         summarizeAuditItems(items),
+					Status:        "failed",
+					Detail:        err.Error(),
+				})
 				writeJSON(w, http.StatusBadGateway, map[string]string{
 					"error":  "signing_failed",
 					"detail": err.Error(),
@@ -715,6 +742,16 @@ func registerSigningRoutes(mux *http.ServeMux, cfg Config, maxIngest int64) {
 			results = append(results, sigRes)
 		}
 		keyInfo, _ := openBaoReadKey(cfg, keyName, results[0].KeyVersion)
+		store.RecordSigningAudit(SigningAuditEntry{
+			Action:        "sign",
+			Key:           keyName,
+			KeyVersion:    results[0].KeyVersion,
+			KeyType:       keyInfo.KeyType,
+			HashAlgorithm: hashAlg,
+			ItemCount:     len(items),
+			Items:         summarizeAuditItems(items),
+			Status:        "signed",
+		})
 
 		if len(items) == 1 && !forceBatch {
 			it := items[0]

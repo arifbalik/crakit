@@ -1457,3 +1457,57 @@ func TestOscratSyncReleaseTriggersVulnScanReport(t *testing.T) {
 		t.Fatalf("expected no duplicate scan-sbom call, got %v", scanRequests)
 	}
 }
+
+func TestOscratProductSlugMatchesCustomDisplayNameAndAcronym(t *testing.T) {
+	st := &mockOscratState{}
+	oscratSrv := newMockOscratServer(t, st)
+	defer oscratSrv.Close()
+
+	client := NewOscratClient(Config{
+		OscratAPIURL:       oscratSrv.URL,
+		OscratTeamSlug:     "cra-lab",
+		OscratAuthEmail:    "admin@cra.local",
+		OscratAuthPassword: "pw",
+	})
+
+	// 1. Release ingest creates product with custom DisplayName and Acronym differing from slug.
+	res := client.SyncReleaseDetailed(ReleaseEvidence{
+		Product: "cra-linux-demo",
+		ProductMeta: ProductMeta{
+			DisplayName: "CRA Linux Edge Demo",
+			Acronym:     "CRALINUX",
+			Description: "Minimal Debian 12 edge appliance",
+			Type:        "CONNECTED_DEVICE",
+			Category:    "DEFAULT",
+		},
+		Version: "0.1.1",
+	})
+	if res.Status != "synced" {
+		t.Fatalf("expected release sync ok, got %+v", res)
+	}
+
+	// 2. Subsequent DT finding/webhook referencing only the slug must reuse the same product, not duplicate it.
+	fwd := client.Forward(&StoredEvent{
+		EventID:    "ev-slug-match-1",
+		CVE:        "CVE-2026-42424",
+		PURL:       "pkg:deb/debian/openssl@3.0.15-1",
+		Product:    "cra-linux-demo",
+		Version:    "0.1.1",
+		DetectedAt: "2026-12-30T11:00:00Z",
+	})
+	if fwd != "oscrat_created" {
+		t.Fatalf("expected vulnerability forwarded to existing product, got %q", fwd)
+	}
+
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if len(st.products) != 1 {
+		t.Fatalf("expected exactly 1 OSCRAT product (no duplicate), got %d: %+v", len(st.products), st.products)
+	}
+	if asString(st.products[0]["name"]) != "CRA Linux Edge Demo" {
+		t.Fatalf("expected preserved display name, got %v", st.products[0]["name"])
+	}
+	if !strings.Contains(asString(st.products[0]["description"]), "(slug: cra-linux-demo)") {
+		t.Fatalf("expected description to carry slug tag, got %v", st.products[0]["description"])
+	}
+}

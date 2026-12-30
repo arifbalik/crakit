@@ -31,6 +31,7 @@ var (
 	oscratRepoUserRe     = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?$`)
 	oscratRepoNameRe     = regexp.MustCompile(`^[a-zA-Z0-9._-]+$`)
 	oscratCommitSHARe    = regexp.MustCompile(`^[a-fA-F0-9]{40}$`)
+	oscratDescSlugRe     = regexp.MustCompile(`(?i)\(slug:\s*([A-Za-z0-9._-]+)\)`)
 	httpURLRe            = regexp.MustCompile(`https?://[^\s<>"'\)\]]+`)
 
 	validOscratProductTypes = map[string]bool{
@@ -652,6 +653,34 @@ func (c *OscratClient) EnsureProduct(productSlug string, meta ProductMeta) (stri
 	return id, created, nil
 }
 
+func extractProductSlugFromDesc(desc string) string {
+	m := oscratDescSlugRe.FindStringSubmatch(desc)
+	if len(m) == 2 {
+		return strings.TrimSpace(m[1])
+	}
+	return ""
+}
+
+func tagDescriptionWithSlug(desc, displayName, productSlug string) string {
+	slug := strings.TrimSpace(productSlug)
+	if slug == "" || normKey(displayName) == normKey(slug) {
+		return desc
+	}
+	if normKey(extractProductSlugFromDesc(desc)) == normKey(slug) {
+		return desc
+	}
+	tag := "(slug: " + slug + ")"
+	base := strings.TrimSpace(desc)
+	if base == "" {
+		return oscratSanitizeDescription(tag, 500)
+	}
+	maxBase := 500 - len(tag) - 1
+	if maxBase > 0 && len(base) > maxBase {
+		base = strings.TrimSpace(base[:maxBase])
+	}
+	return oscratSanitizeDescription(base+" "+tag, 500)
+}
+
 func (c *OscratClient) findProductRecordLocked(base, slug, productSlug string, meta ProductMeta) (map[string]any, string) {
 	code, prodResp, errStatus := c.authedJSONLocked(base, http.MethodGet, "/api/teams/"+slug+"/products", nil)
 	if errStatus != "" {
@@ -673,9 +702,10 @@ func (c *OscratClient) findProductRecordLocked(base, slug, productSlug string, m
 			pid := asString(p["id"])
 			pname := asString(p["name"])
 			pacronym := asString(p["acronym"])
+			pdescSlug := extractProductSlugFromDesc(asString(p["description"]))
 			pidStripped := strings.TrimPrefix(pid, "prod_")
 			for _, tk := range targetKeys {
-				if tk != "" && (tk == normKey(pname) || tk == normKey(pacronym) || tk == normKey(pid) || tk == normKey(pidStripped)) {
+				if tk != "" && (tk == normKey(pname) || tk == normKey(pacronym) || tk == normKey(pdescSlug) || tk == normKey(pid) || tk == normKey(pidStripped)) {
 					return p, ""
 				}
 			}
@@ -729,6 +759,7 @@ func (c *OscratClient) ensureProductWithEnrichLocked(base, slug, productSlug str
 	if desc == "" {
 		desc = oscratSanitizeDescription("CRA product "+productSlug+" managed by crakit", 500)
 	}
+	desc = tagDescriptionWithSlug(desc, displayName, productSlug)
 	prodType := strings.TrimSpace(resolved.Type)
 	if prodType == "" {
 		prodType = "CONNECTED_DEVICE"
@@ -787,9 +818,9 @@ func (c *OscratClient) maybeEnrichProductLocked(base, slug, productSlug string, 
 	}
 	wantDesc := curDesc
 	if expDesc := oscratSanitizeDescription(explicit.Description, 500); expDesc != "" {
-		wantDesc = expDesc
+		wantDesc = tagDescriptionWithSlug(expDesc, curName, productSlug)
 	} else if cand := oscratSanitizeDescription(resolved.Description, 500); cand != "" && isPlaceholderProductDescription(curDesc) && cand != curDesc {
-		wantDesc = cand
+		wantDesc = tagDescriptionWithSlug(cand, curName, productSlug)
 	}
 	wantType := curType
 	if t := strings.TrimSpace(explicit.Type); t != "" {

@@ -58,6 +58,9 @@ func RenderGrafanaHub(root, tmplPath, outPath string) error {
 	svcs := activeServices()
 
 	var links []hubLink
+	if len(svcs) == 0 || hasSvc(svcs, "triage") {
+		links = append(links, hubLink{"Admin UI", "OpenBao, Backups & Sync", "https://admin." + domain})
+	}
 	if len(svcs) == 0 || hasSvc(svcs, "oscrat") {
 		links = append(links, hubLink{"OSCRAT", "CRA Compliance & Annex VII", "https://oscrat." + domain})
 	}

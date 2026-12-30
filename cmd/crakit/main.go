@@ -31,7 +31,7 @@ Usage:
   crakit sign <subcommand>          Inspect and rotate OpenBao Transit signing keys (status|keys|show|rotate|config)
   crakit bootstrap-oscrat           Bootstrap initial OSCRAT admin user and default organization/team
   crakit sync-oscrat                Sync Dependency-Track findings/VEX, hawkBit rollouts, or backup status into OSCRAT
-  crakit serve                      Run triage-bridge + CI release ingest HTTP server (:8090)
+  crakit serve                      Run triage-bridge + CI release ingest + admin UI HTTP server (:8090)
   crakit backup-agent               Run host-side Unix socket backup agent for the admin web UI
   crakit exporter                   Run Prometheus metrics exporter (:9108)
   crakit render [tmpl] [out]        Render Grafana Service Hub dashboard JSON

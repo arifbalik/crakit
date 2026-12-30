@@ -363,5 +363,8 @@ Auto-unseal back to Shamir:
 3. Run `bao operator unseal -migrate` and supply the recovery keys. Once complete, remove the disabled
    `seal` stanza and restart `openbao`.
 
-For operators who prefer manual Shamir unseal without SSH, browser-based Shamir unseal submission is
-tracked separately as part of the planned admin web UI.
+For operators who prefer manual Shamir unseal without SSH, open the admin web UI at
+`https://admin.<domain>` (gated behind `admin-allowlist` and Authelia SSO or `secrets/admin-ui.pass`)
+to inspect seal status, submit Shamir unseal key shares over HTTPS, inspect Transit public keys, and
+review recent signing audit entries. Unseal shares are forwarded directly to OpenBao and are never
+persisted or logged.

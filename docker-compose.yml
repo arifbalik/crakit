@@ -140,6 +140,10 @@ secrets:
     file: ./secrets/ingest.token
   sign_token:
     file: ./secrets/sign.token
+  admin_ui_password:
+    file: ./secrets/admin-ui.pass
+  backup_agent_token:
+    file: ./secrets/backup-agent.token
   oscrat_admin_password:
     file: ./secrets/oscrat-admin.pass
   grafana_admin_password:
@@ -895,6 +899,11 @@ services:
       - OSCRAT_SYNC_INTERVAL=${OSCRAT_SYNC_INTERVAL:-15m}
       - OPENBAO_URL=http://openbao:8200
       - OPENBAO_TOKEN_FILE=/run/secrets/openbao_signer_token
+      - CRA_DOMAIN=${CRA_DOMAIN:-cra.local}
+      - SSO_ENABLED=${SSO_ENABLED:-false}
+      - ADMIN_UI_PASSWORD_FILE=/run/secrets/admin_ui_password
+      - BACKUP_AGENT_SOCKET=/run/crakit/backup-agent.sock
+      - BACKUP_AGENT_TOKEN_FILE=/run/secrets/backup_agent_token
       - ALERT_WEBHOOK_URL=${ALERT_WEBHOOK_URL:-}
     secrets:
       - triage_webhook_secret
@@ -905,8 +914,11 @@ services:
       - hawkbit_properties
       - oscrat_admin_password
       - openbao_signer_token
+      - admin_ui_password
+      - backup_agent_token
     volumes:
       - triage_data:/data
+      - ${CRA_DATA_DIR:-./data}/run:/run/crakit
     healthcheck:
       test: ["CMD", "/crakit", "health", "http://127.0.0.1:8090/health"]
       interval: 15s

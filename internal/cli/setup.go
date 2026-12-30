@@ -1419,6 +1419,7 @@ func RunLogins(root string, out io.Writer) error {
 		rows = append(rows, loginRow{"Grafana", "https://grafana." + domain, "admin", readSecretValue(filepath.Join(secDir, "grafana-admin.pass"))})
 	}
 	rows = append(rows,
+		loginRow{"Admin UI", "https://admin." + domain, "admin", readSecretValue(filepath.Join(secDir, "admin-ui.pass"))},
 		loginRow{"Dependency-Track", "https://sbom." + domain, "admin", readSecretValue(filepath.Join(secDir, "dtrack-admin.pass"))},
 		loginRow{"OSCRAT", "https://oscrat." + domain, oscratEmail, readSecretValue(filepath.Join(secDir, "oscrat-admin.pass"))},
 	)

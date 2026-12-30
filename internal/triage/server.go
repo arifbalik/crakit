@@ -85,8 +85,14 @@ type Config struct {
 	HawkbitURL         string
 	HawkbitUser        string
 	HawkbitPassword    string
-	OpenBaoURL         string
-	OpenBaoToken       string
+	OpenBaoURL            string
+	OpenBaoToken          string
+	Domain                string
+	AdminPassword         string
+	AdminTrustForwardAuth bool
+	BackupAgentSocket     string
+	BackupAgentToken      string
+	BackupAgentURL        string
 }
 
 func loadIngestTokensFile(path string) (map[string]string, error) {
@@ -265,34 +271,47 @@ func LoadConfigFromEnv() (Config, error) {
 		}
 	}
 
+	domain := strings.TrimSpace(os.Getenv("CRA_DOMAIN"))
+	if domain == "" {
+		domain = "cra.local"
+	}
+	trustForwardAuth := strings.EqualFold(strings.TrimSpace(os.Getenv("ADMIN_TRUST_FORWARD_AUTH")), "true") ||
+		strings.EqualFold(strings.TrimSpace(os.Getenv("SSO_ENABLED")), "true")
+
 	return Config{
-		Bind:               bind,
-		Port:               port,
-		StateDir:           stateDir,
-		WebhookSecret:      []byte(secret),
-		OscratAPIURL:       oscratURL,
-		OscratAPIToken:     oscratToken,
-		OscratTeamSlug:     strings.TrimSpace(os.Getenv("OSCRAT_TEAM_SLUG")),
-		OscratAuthEmail:    strings.TrimSpace(os.Getenv("OSCRAT_AUTH_EMAIL")),
-		OscratAuthPassword: readOptionalFile(strings.TrimSpace(os.Getenv("OSCRAT_AUTH_PASSWORD_FILE"))),
-		OscratOrgAddress:   strings.TrimSpace(os.Getenv("OSCRAT_ORG_ADDRESS")),
-		OscratSyncInterval: syncInterval,
-		IngestToken:        readOptionalFile(strings.TrimSpace(os.Getenv("INGEST_TOKEN_FILE"))),
-		IngestTokens:       ingestTokens,
-		SignToken:          readOptionalFile(strings.TrimSpace(os.Getenv("SIGN_TOKEN_FILE"))),
-		SignTokens:         signTokens,
-		AlertWebhookURL:    alertWebhookURL,
-		DTrackURL:          strings.TrimSpace(os.Getenv("DT_URL")),
-		DTrackAPIKey:       readOptionalFile(strings.TrimSpace(os.Getenv("DT_API_KEY_FILE"))),
-		S3Endpoint:         strings.TrimSpace(os.Getenv("S3_ENDPOINT")),
-		S3AccessKey:        s3Access,
-		S3SecretKey:        s3Secret,
-		S3Bucket:           s3Bucket,
-		HawkbitURL:         strings.TrimSpace(os.Getenv("HAWKBIT_URL")),
-		HawkbitUser:        hbUser,
-		HawkbitPassword:    hbPass,
-		OpenBaoURL:         strings.TrimSpace(os.Getenv("OPENBAO_URL")),
-		OpenBaoToken:       readOptionalFile(strings.TrimSpace(os.Getenv("OPENBAO_TOKEN_FILE"))),
+		Bind:                  bind,
+		Port:                  port,
+		StateDir:              stateDir,
+		WebhookSecret:         []byte(secret),
+		OscratAPIURL:          oscratURL,
+		OscratAPIToken:        oscratToken,
+		OscratTeamSlug:        strings.TrimSpace(os.Getenv("OSCRAT_TEAM_SLUG")),
+		OscratAuthEmail:       strings.TrimSpace(os.Getenv("OSCRAT_AUTH_EMAIL")),
+		OscratAuthPassword:    readOptionalFile(strings.TrimSpace(os.Getenv("OSCRAT_AUTH_PASSWORD_FILE"))),
+		OscratOrgAddress:      strings.TrimSpace(os.Getenv("OSCRAT_ORG_ADDRESS")),
+		OscratSyncInterval:    syncInterval,
+		IngestToken:           readOptionalFile(strings.TrimSpace(os.Getenv("INGEST_TOKEN_FILE"))),
+		IngestTokens:          ingestTokens,
+		SignToken:             readOptionalFile(strings.TrimSpace(os.Getenv("SIGN_TOKEN_FILE"))),
+		SignTokens:            signTokens,
+		AlertWebhookURL:       alertWebhookURL,
+		DTrackURL:             strings.TrimSpace(os.Getenv("DT_URL")),
+		DTrackAPIKey:          readOptionalFile(strings.TrimSpace(os.Getenv("DT_API_KEY_FILE"))),
+		S3Endpoint:            strings.TrimSpace(os.Getenv("S3_ENDPOINT")),
+		S3AccessKey:           s3Access,
+		S3SecretKey:           s3Secret,
+		S3Bucket:              s3Bucket,
+		HawkbitURL:            strings.TrimSpace(os.Getenv("HAWKBIT_URL")),
+		HawkbitUser:           hbUser,
+		HawkbitPassword:       hbPass,
+		OpenBaoURL:            strings.TrimSpace(os.Getenv("OPENBAO_URL")),
+		OpenBaoToken:          readOptionalFile(strings.TrimSpace(os.Getenv("OPENBAO_TOKEN_FILE"))),
+		Domain:                domain,
+		AdminPassword:         readOptionalFile(strings.TrimSpace(os.Getenv("ADMIN_UI_PASSWORD_FILE"))),
+		AdminTrustForwardAuth: trustForwardAuth,
+		BackupAgentSocket:     strings.TrimSpace(os.Getenv("BACKUP_AGENT_SOCKET")),
+		BackupAgentToken:      readOptionalFile(strings.TrimSpace(os.Getenv("BACKUP_AGENT_TOKEN_FILE"))),
+		BackupAgentURL:        strings.TrimSpace(os.Getenv("BACKUP_AGENT_URL")),
 	}, nil
 }
 
@@ -365,12 +384,14 @@ func cloneEvent(ev *StoredEvent) *StoredEvent {
 }
 
 type Store struct {
-	stateDir  string
-	draftsDir string
-	stateFile string
-	mu        sync.Mutex
-	events    map[string]*StoredEvent
-	nonces    map[string]bool
+	stateDir     string
+	draftsDir    string
+	stateFile    string
+	mu           sync.Mutex
+	events       map[string]*StoredEvent
+	nonces       map[string]bool
+	signingAudit []SigningAuditEntry
+	auditLoaded  bool
 }
 
 func NewStore(stateDir string) (*Store, error) {
@@ -2045,7 +2066,8 @@ func newHandlerWithClient(cfg Config, store *Store, oscrat *OscratClient) http.H
 		writeJSON(w, http.StatusOK, map[string]string{"status": "synced"})
 	})
 
-	registerSigningRoutes(mux, cfg, maxIngest)
+	registerSigningRoutes(mux, cfg, store, maxIngest)
+	registerAdminRoutes(mux, cfg, store, oscrat)
 
 	return mux
 }

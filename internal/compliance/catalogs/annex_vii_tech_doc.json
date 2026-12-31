@@ -1,0 +1,345 @@
+{
+  "id": "annex_vii_tech_doc",
+  "title": "CRA Annex VII Technical Documentation Checklist",
+  "scope": "version",
+  "role": "MANUFACTURER",
+  "regulation": "Regulation (EU) 2024/2847",
+  "source_license": "Apache-2.0 (adapted from OSCRAT Platform compliance assessments)",
+  "areas": [
+    {
+      "id": 100,
+      "name": "Technical Documentation Checklist",
+      "type": "checklist",
+      "requirements": [
+        {
+          "id": "TD-1",
+          "requirement": "Product's intended purpose is clearly described.",
+          "cra_reference": "Annex VII point (1) letter (a)",
+          "section": "General Description",
+          "hint": "",
+          "questions": []
+        },
+        {
+          "id": "TD-2",
+          "requirement": "Versions of software affecting compliance with cybersecurity requirements are documented.",
+          "cra_reference": "Annex VII point (1) letter (b)",
+          "section": "General Description",
+          "hint": "",
+          "questions": []
+        },
+        {
+          "id": "TD-3",
+          "requirement": "(Hardware only) Photographs or illustrations show external features.",
+          "cra_reference": "Annex VII point (1) letter (c)",
+          "section": "General Description",
+          "hint": "",
+          "questions": []
+        },
+        {
+          "id": "TD-4",
+          "requirement": "(Hardware only) Photographs or illustrations show markings (e.g., CE).",
+          "cra_reference": "Annex VII point (1) letter (c)",
+          "section": "General Description",
+          "hint": "",
+          "questions": []
+        },
+        {
+          "id": "TD-5",
+          "requirement": "(Hardware only) Photographs or illustrations show internal layout.",
+          "cra_reference": "Annex VII point (1) letter (c)",
+          "section": "General Description",
+          "hint": "",
+          "questions": []
+        },
+        {
+          "id": "TD-6",
+          "requirement": "Design and development information provided, including drawings and schemes (where applicable).",
+          "cra_reference": "Annex VII point (2) letter (a)",
+          "section": "Design, Development, Production, and Vulnerability Handling",
+          "hint": "",
+          "questions": []
+        },
+        {
+          "id": "TD-7",
+          "requirement": "Description of system architecture (explaining integration of software components).",
+          "cra_reference": "Annex VII point (2) letter (a)",
+          "section": "Design, Development, Production, and Vulnerability Handling",
+          "hint": "",
+          "questions": []
+        },
+        {
+          "id": "TD-8",
+          "requirement": "Software Bill of Materials (SBOM) included.",
+          "cra_reference": "Annex VII point (2) letter (b)",
+          "section": "Design, Development, Production, and Vulnerability Handling",
+          "hint": "",
+          "questions": []
+        },
+        {
+          "id": "TD-9",
+          "requirement": "Coordinated Vulnerability Disclosure (CVD) policy documented.",
+          "cra_reference": "Annex VII point (2) letter (b)",
+          "section": "Design, Development, Production, and Vulnerability Handling",
+          "hint": "",
+          "questions": []
+        },
+        {
+          "id": "TD-10",
+          "requirement": "Evidence of provision of a contact address for vulnerability reporting.",
+          "cra_reference": "Annex VII point (2) letter (b)",
+          "section": "Design, Development, Production, and Vulnerability Handling",
+          "hint": "",
+          "questions": []
+        },
+        {
+          "id": "TD-11",
+          "requirement": "Description of technical solutions for secure distribution of updates.",
+          "cra_reference": "Annex VII point (2) letter (b)",
+          "section": "Design, Development, Production, and Vulnerability Handling",
+          "hint": "",
+          "questions": []
+        },
+        {
+          "id": "TD-12",
+          "requirement": "Production and monitoring processes described.",
+          "cra_reference": "Annex VII point (2) letter (c)",
+          "section": "Design, Development, Production, and Vulnerability Handling",
+          "hint": "",
+          "questions": []
+        },
+        {
+          "id": "TD-13",
+          "requirement": "Validation of production and monitoring processes included.",
+          "cra_reference": "Annex VII point (2) letter (c)",
+          "section": "Design, Development, Production, and Vulnerability Handling",
+          "hint": "",
+          "questions": []
+        },
+        {
+          "id": "TD-14",
+          "requirement": "Assessment of cybersecurity risks documented.",
+          "cra_reference": "Annex VII point (3)",
+          "section": "Cybersecurity Risk Assessment",
+          "hint": "",
+          "questions": []
+        },
+        {
+          "id": "TD-15",
+          "requirement": "Shows how essential requirements in Annex I (Part I) are applicable.",
+          "cra_reference": "Annex VII point (3)",
+          "section": "Cybersecurity Risk Assessment",
+          "hint": "",
+          "questions": []
+        },
+        {
+          "id": "TD-16",
+          "requirement": "Includes justification for support period determined under Article 13(8).",
+          "cra_reference": "Annex VII point (4)",
+          "section": "Support Period",
+          "hint": "",
+          "questions": []
+        },
+        {
+          "id": "TD-17",
+          "requirement": "Information supporting how the support period was determined is documented.",
+          "cra_reference": "Article 13 (8)",
+          "section": "Support Period",
+          "hint": "",
+          "questions": []
+        },
+        {
+          "id": "TD-18",
+          "requirement": "List of harmonised standards applied (full or partial).",
+          "cra_reference": "Annex VII point (5)",
+          "section": "Standards, Common Specifications, or Certification Schemes",
+          "hint": "",
+          "questions": []
+        },
+        {
+          "id": "TD-19",
+          "requirement": "List of common specifications (Article 27) applied, if any.",
+          "cra_reference": "Annex VII point (5)",
+          "section": "Standards, Common Specifications, or Certification Schemes",
+          "hint": "",
+          "questions": []
+        },
+        {
+          "id": "TD-20",
+          "requirement": "List of European cybersecurity certification schemes applied (EUCC, EUCS, etc.), if relevant.",
+          "cra_reference": "Annex VII point (5)",
+          "section": "Standards, Common Specifications, or Certification Schemes",
+          "hint": "",
+          "questions": []
+        },
+        {
+          "id": "TD-21",
+          "requirement": "Description of alternative solutions used to meet Annex I requirements (if no harmonised standards applied).",
+          "cra_reference": "Annex VII point (5)",
+          "section": "Standards, Common Specifications, or Certification Schemes",
+          "hint": "",
+          "questions": []
+        },
+        {
+          "id": "TD-22",
+          "requirement": "Specification of parts applied when standards/specifications/certifications are partly applied.",
+          "cra_reference": "Annex VII point (5)",
+          "section": "Standards, Common Specifications, or Certification Schemes",
+          "hint": "",
+          "questions": []
+        },
+        {
+          "id": "TD-23",
+          "requirement": "Reports of tests carried out to verify conformity with cybersecurity requirements (Annex I Parts I & II).",
+          "cra_reference": "Annex VII point (6)",
+          "section": "Test Reports",
+          "hint": "",
+          "questions": []
+        },
+        {
+          "id": "TD-24",
+          "requirement": "Reports of tests verifying vulnerability handling processes.",
+          "cra_reference": "Annex VII point (6)",
+          "section": "Test Reports",
+          "hint": "",
+          "questions": []
+        },
+        {
+          "id": "TD-25",
+          "requirement": "Copy of the EU Declaration of Conformity is included and current.",
+          "cra_reference": "Annex VII point (7)",
+          "section": "EU Declaration of Conformity",
+          "hint": "",
+          "questions": []
+        },
+        {
+          "id": "TD-26",
+          "requirement": "SBOM is prepared and available for submission to market surveillance authorities upon reasoned request.",
+          "cra_reference": "Annex VII point (8)",
+          "section": "Software Bill of Materials (SBOM)",
+          "hint": "",
+          "questions": []
+        },
+        {
+          "id": "TD-27",
+          "requirement": "SBOM is sufficient for verifying compliance with Annex I requirements.",
+          "cra_reference": "Annex VII point (8)",
+          "section": "Software Bill of Materials (SBOM)",
+          "hint": "",
+          "questions": []
+        },
+        {
+          "id": "TD-28",
+          "requirement": "Manufacturer's name, registered trade name/trademarks, postal address, email/digital contact, and website (if available).",
+          "cra_reference": "Annex II point (1)",
+          "section": "User Information (Annex II)",
+          "hint": "",
+          "questions": []
+        },
+        {
+          "id": "TD-29",
+          "requirement": "Single point of contact for reporting vulnerabilities and access to coordinated vulnerability disclosure policy.",
+          "cra_reference": "Annex II point (2)",
+          "section": "User Information (Annex II)",
+          "hint": "",
+          "questions": []
+        },
+        {
+          "id": "TD-30",
+          "requirement": "Product name, type, and any additional information for unique identification.",
+          "cra_reference": "Annex II point (3)",
+          "section": "User Information (Annex II)",
+          "hint": "",
+          "questions": []
+        },
+        {
+          "id": "TD-31",
+          "requirement": "Intended purpose of the product, including provided security environment, essential functionalities, and security properties.",
+          "cra_reference": "Annex II point (4)",
+          "section": "User Information (Annex II)",
+          "hint": "",
+          "questions": []
+        },
+        {
+          "id": "TD-32",
+          "requirement": "Disclosure of known or foreseeable circumstances that may lead to significant cybersecurity risks during use or foreseeable misuse.",
+          "cra_reference": "Annex II point (5)",
+          "section": "User Information (Annex II)",
+          "hint": "",
+          "questions": []
+        },
+        {
+          "id": "TD-33",
+          "requirement": "Internet address at which the EU Declaration of Conformity can be accessed (if applicable).",
+          "cra_reference": "Annex II point (6)",
+          "section": "User Information (Annex II)",
+          "hint": "",
+          "questions": []
+        },
+        {
+          "id": "TD-34",
+          "requirement": "Type of technical security support offered and end-date of support period for vulnerability handling and security updates.",
+          "cra_reference": "Annex II point (7)",
+          "section": "User Information (Annex II)",
+          "hint": "",
+          "questions": []
+        },
+        {
+          "id": "TD-35",
+          "requirement": "Detailed instructions (or internet address) on necessary measures during initial commissioning and throughout lifetime for secure use.",
+          "cra_reference": "Annex II point (8) letter (a)",
+          "section": "User Information (Annex II)",
+          "hint": "",
+          "questions": []
+        },
+        {
+          "id": "TD-36",
+          "requirement": "Explanation of how changes to the product may affect the security of data.",
+          "cra_reference": "Annex II point (8) letter (b)",
+          "section": "User Information (Annex II)",
+          "hint": "",
+          "questions": []
+        },
+        {
+          "id": "TD-37",
+          "requirement": "Instructions on how security-relevant updates can be installed.",
+          "cra_reference": "Annex II point (8) letter (c)",
+          "section": "User Information (Annex II)",
+          "hint": "",
+          "questions": []
+        },
+        {
+          "id": "TD-38",
+          "requirement": "Guidance on secure decommissioning, including how user data can be securely removed.",
+          "cra_reference": "Annex II point (8) letter (d)",
+          "section": "User Information (Annex II)",
+          "hint": "",
+          "questions": []
+        },
+        {
+          "id": "TD-39",
+          "requirement": "Information on how the default setting for automatic installation of security updates can be turned off.",
+          "cra_reference": "Annex II point (8) letter (e)",
+          "section": "User Information (Annex II)",
+          "hint": "",
+          "questions": []
+        },
+        {
+          "id": "TD-40",
+          "requirement": "Integration guidance: information necessary for integrators to comply with essential cybersecurity requirements (Annex I).",
+          "cra_reference": "Annex II point (8) letter (f)",
+          "section": "User Information (Annex II)",
+          "hint": "",
+          "questions": []
+        },
+        {
+          "id": "TD-41",
+          "requirement": "Information on where the SBOM file can be accessed (if SBOM has been made available to users).",
+          "cra_reference": "Annex II point (9)",
+          "section": "User Information (Annex II)",
+          "hint": "",
+          "questions": []
+        }
+      ]
+    }
+  ]
+}

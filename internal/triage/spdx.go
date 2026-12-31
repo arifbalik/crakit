@@ -20,6 +20,7 @@ type cdxLicenseID struct {
 }
 
 type cdxComponent struct {
+	BOMRef   string       `json:"bom-ref,omitempty"`
 	Type     string       `json:"type"`
 	Name     string       `json:"name"`
 	Version  string       `json:"version"`
@@ -234,7 +235,7 @@ func parseSPDXJSON(raw []byte, seen map[string]bool, out *[]cdxComponent, meta *
 }
 
 // convertSPDXFilesToCycloneDX merges one or more SPDX tag-value or JSON files into
-// a single temporary CycloneDX 1.5 JSON file suitable for Dependency-Track upload.
+// a single temporary CycloneDX 1.6 JSON file aligned with BSI TR-03183-2 and Dependency-Track v5.
 func convertSPDXFilesToCycloneDX(product, version string, spdxFiles []uploadedFile) (uploadedFile, error) {
 	seen := map[string]bool{}
 	var components []cdxComponent
@@ -258,10 +259,22 @@ func convertSPDXFilesToCycloneDX(product, version string, spdxFiles []uploadedFi
 	if ts == "" {
 		ts = time.Now().UTC().Format(time.RFC3339)
 	}
+	rootRef := fmt.Sprintf("pkg:generic/%s@%s", product, version)
+	depRefs := make([]string, 0, len(components))
+	for i := range components {
+		ref := components[i].PURL
+		if ref == "" {
+			ref = fmt.Sprintf("pkg:generic/%s@%s", components[i].Name, components[i].Version)
+		}
+		components[i].BOMRef = ref
+		depRefs = append(depRefs, ref)
+	}
 	metaComp := map[string]any{
+		"bom-ref": rootRef,
 		"type":    "firmware",
 		"name":    product,
 		"version": version,
+		"purl":    rootRef,
 	}
 	if docMeta.comment != "" {
 		metaComp["description"] = docMeta.comment
@@ -284,13 +297,21 @@ func convertSPDXFilesToCycloneDX(product, version string, spdxFiles []uploadedFi
 		metaObj["tools"] = tools
 	}
 
+	dependencies := []map[string]any{
+		{
+			"ref":       rootRef,
+			"dependsOn": depRefs,
+		},
+	}
+
 	bom := map[string]any{
 		"bomFormat":    "CycloneDX",
-		"specVersion":  "1.5",
+		"specVersion":  "1.6",
 		"serialNumber": "urn:uuid:" + randomUUIDv4(),
 		"version":      1,
 		"metadata":     metaObj,
 		"components":   components,
+		"dependencies": dependencies,
 	}
 	raw, err := json.MarshalIndent(bom, "", "  ")
 	if err != nil {

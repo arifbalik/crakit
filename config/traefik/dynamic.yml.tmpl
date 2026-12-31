@@ -70,6 +70,19 @@ http:
           - "172.16.0.0/12"
           - "192.168.0.0/16"
           - "100.64.0.0/10"
+    # Strip client-supplied ForwardAuth identity headers before optional Authelia ForwardAuth.
+    strip-sso-headers:
+      headers:
+        customRequestHeaders:
+          Remote-User: ""
+          Remote-Groups: ""
+          Remote-Name: ""
+          Remote-Email: ""
+    compliance-root-redirect:
+      redirectRegex:
+        regex: "^https://([^/]+)/?$"
+        replacement: "https://${1}/compliance/"
+        permanent: false
     # Optional ForwardAuth middleware when --profile sso (Authelia) is enabled.
     authelia-auth:
       forwardAuth:
@@ -84,6 +97,22 @@ http:
 
   routers:
     # --- core ---
+    compliance-root:
+      rule: "Host(`compliance.${CRA_DOMAIN}`) && Path(`/`)"
+      entryPoints: ["websecure"]
+      tls:
+        options: default
+      middlewares: ["sec-headers", "admin-allowlist", "compliance-root-redirect"]
+      service: "triage-bridge"
+
+    compliance:
+      rule: "Host(`compliance.${CRA_DOMAIN}`) && (PathPrefix(`/compliance`) || PathPrefix(`/api/v1/compliance/`))"
+      entryPoints: ["websecure"]
+      tls:
+        options: default
+      middlewares: ["sec-headers", "admin-allowlist", "strip-sso-headers", "edge-ratelimit", "edge-bodylimit"${SSO_MIDDLEWARE}]
+      service: "triage-bridge"
+
     oscrat:
       rule: "Host(`oscrat.${CRA_DOMAIN}`)"
       entryPoints: ["websecure"]

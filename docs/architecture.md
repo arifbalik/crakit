@@ -1,9 +1,10 @@
 # Architecture
 
 `crakit` runs as a self-healing Docker Compose stack on a LUKS-encrypted Debian 13 (Trixie) host
-(`linux/amd64` and `linux/arm64`). Core services (`Traefik`, `Dependency-Track`, `OSCRAT`, `SeaweedFS`,
-and `triage-bridge`) use pinned container images, per-service Docker secrets, and isolated internal
-networks. Optional profiles follow the same isolation model unless noted below.
+(`linux/amd64` and `linux/arm64`). Core services (`Traefik`, `Dependency-Track`, `SeaweedFS`, and
+`triage-bridge` with the embedded CRA compliance UI) use pinned container images, per-service Docker
+secrets, and isolated internal networks. Optional profiles (including legacy `oscrat`) follow the
+same isolation model unless noted below.
 
 ## Data flow
 
@@ -40,9 +41,9 @@ container.
 | Host hardening (`host/`) | host | SSH (`ADMIN_CIDRS`) | `inet cra_input`, `DOCKER-USER` | AppArmor, `auditd`, `fail2ban`, PQ-hybrid SSH, sysctl |
 | Traefik | `core` | Ports 80 and 443 | `traefik_edge`, `edge_*` | Static routing, no `docker.sock`, redacted JSON logs |
 | Dependency-Track `5.2.3` + `dtrack-db` | `core` | `sbom`, `sbom-api` | `edge_dtrack_*`, `dtrack_internal`, `dtrack_egress` | `DT_*` env vars, embedded Postgres queues/search/cache/metrics, `:9000` mgmt, `2g` default DB (`4g` prod); mirrors NVD, ENISA EU KEV, CISA KEV, OSV, EPSS |
-| OSCRAT + `oscrat-db` | `core` | `oscrat` | `edge_oscrat`, `oscrat_internal` | Non-root UID `1000:1000`, `oscrat_env` secret; local NextAuth login plus Authelia OIDC SSO when `--profile sso` is enabled |
+| OSCRAT + `oscrat-db` | `oscrat` | `oscrat` | `edge_oscrat`, `oscrat_internal` | Optional legacy UI: non-root UID `1000:1000`, `oscrat_env` secret; local NextAuth login plus Authelia OIDC SSO when `--profile sso` is enabled |
 | SeaweedFS S3 | `core` | Internal only | `archive_internal` | Non-Admin IAM (`seaweed_s3_config`); stores SBOMs, firmware, and signatures |
-| `triage-bridge` (`crakit serve`) | `core` | `ingest`, `sign` | `triage_internal`, `edge_*`, `archive_internal`, `signing_internal` | `FROM scratch`, `128m` default limit, `/tmp` streaming, retry queue, scoped tokens, alert webhook |
+| `triage-bridge` (`crakit serve`) | `core` | `compliance`, `ingest`, `sign` | `triage_internal`, `edge_*`, `archive_internal`, `signing_internal` | `FROM scratch`, `128m` default limit, `/tmp` streaming, retry queue, scoped tokens, alert webhook, native CRA compliance UI and Annex VII dossier engine |
 | `step-ca` | `local-ca` | Internal only | `ca_internal` | Lab and air-gap TLS CA; uses `step_ca_init_password` secret |
 | `oscrat-jobrunner` | `oscrat-worker` | Internal only | `oscrat_internal` | Background `syft`, `grype`, and `oscap-report` worker with scoped env secret |
 | Gitea (+ `gitea-db`), Woodpecker Server | `gitea` | `git`, `ci`, `ci-grpc` | `edge_gitea`, `edge_woodpecker`, `gitea_internal` | Lightweight Git and CI; run `woodpecker-agent` off-host over `ci-grpc` |

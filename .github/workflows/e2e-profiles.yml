@@ -780,7 +780,7 @@ jobs:
           sudo cp ./secrets/tls/ca.crt /usr/local/share/ca-certificates/crakit-local-ca.crt
           sudo update-ca-certificates
 
-          docker compose --profile local-ca up -d traefik oscrat-db
+          docker compose --profile local-ca --profile oscrat up -d traefik oscrat-db
           for i in $(seq 1 30); do
             docker compose exec -T oscrat-db pg_isready -U oscrat -d oscrat >/dev/null 2>&1 && break
             [ "$i" -eq 30 ] && { echo "ERROR: oscrat-db not ready" >&2; exit 1; }
@@ -809,7 +809,7 @@ jobs:
               /prisma-cli/node_modules/.bin/prisma migrate deploy --schema=/prisma/schema.prisma
             '
 
-          docker compose --profile oscrat-worker up -d oscrat-frontend oscrat-jobrunner
+          docker compose --profile oscrat --profile oscrat-worker up -d oscrat-frontend oscrat-jobrunner
           for i in $(seq 1 60); do
             curl -sfS --cacert ./secrets/tls/ca.crt "https://oscrat.${CRA_DOMAIN}/api/health" >/dev/null 2>&1 && break
             [ "$i" -eq 60 ] && { echo "ERROR: OSCRAT not ready" >&2; exit 1; }
@@ -830,8 +830,8 @@ jobs:
       - name: Collect diagnostics on failure
         if: failure() && steps.checkout.outcome == 'success'
         run: |
-          docker compose --profile local-ca --profile oscrat-worker ps -a || true
-          docker compose --profile local-ca --profile oscrat-worker logs --no-color --tail=80 || true
+          docker compose --profile local-ca --profile oscrat --profile oscrat-worker ps -a || true
+          docker compose --profile local-ca --profile oscrat --profile oscrat-worker logs --no-color --tail=80 || true
 
       - name: Upload Playwright failure artifacts
         if: failure() && steps.checkout.outcome == 'success'
@@ -847,7 +847,7 @@ jobs:
       - name: Tear down compose stack
         if: always() && steps.checkout.outcome == 'success'
         run: |
-          docker compose --profile local-ca --profile oscrat-worker down -v --remove-orphans || true
+          docker compose --profile local-ca --profile oscrat --profile oscrat-worker down -v --remove-orphans || true
           sudo rm -rf "$RUNNER_TEMP/grype-db" || true
 
   # =========================================================================
@@ -1125,7 +1125,7 @@ jobs:
             [ -s "$f" ] && printf '::add-mask::%s\n' "$(tr -d '\r\n' < "$f")"
           done
 
-          docker compose --profile local-ca up -d step-ca dtrack-db oscrat-db seaweedfs
+          docker compose --profile local-ca --profile oscrat up -d step-ca dtrack-db oscrat-db seaweedfs
           crakit bootstrap-tls
 
       - name: Run Playwright backup profile spec

@@ -300,8 +300,9 @@ services:
       - OIDC_SCOPE=openid profile email groups
     networks: [edge_dtrack_ui]
 
-  # 4. Isolated Postgres for OSCRAT (PostgreSQL License)
+  # OPTIONAL PROFILE: oscrat — Isolated Postgres for OSCRAT (PostgreSQL License)
   oscrat-db:
+    profiles: ["oscrat", "oscrat-worker"]
     image: ${POSTGRES_IMAGE:-postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93}
     <<: [*restart, *hardening]
     mem_limit: ${OSCRAT_DB_MEM_LIMIT:-512m}
@@ -323,10 +324,11 @@ services:
       retries: 5
     networks: [oscrat_internal]
 
-  # 5. CRA Workflow UI — OSCRAT Frontend (Apache-2.0, Matomo disabled)
+  # OPTIONAL PROFILE: oscrat — Legacy OSCRAT Frontend (Apache-2.0, Matomo disabled)
   #    Stage 2 pulls pinned @sha256 Cosign-signed image from registry.
   #    For local dev builds from OSCRAT_SRC, layer docker-compose.dev.yml.
   oscrat-frontend:
+    profiles: ["oscrat"]
     image: ${OSCRAT_FRONTEND_IMAGE:-ghcr.io/arifbalik/oscrat-frontend:2b01c16@sha256:9af676c60550888a4bc67eed18dab32709679121ab6453f34b32ff1d048963ab}
     <<: [*restart, *hardening]
     user: "1000:1000"
@@ -887,7 +889,7 @@ services:
       - SEAWEED_S3_CONFIG_FILE=/run/secrets/seaweed_s3_config
       - HAWKBIT_URL=http://hawkbit:8080
       - HAWKBIT_PROPS_FILE=/run/secrets/hawkbit_properties
-      - OSCRAT_API_URL=${OSCRAT_API_URL:-http://oscrat-frontend:4002}
+      - OSCRAT_API_URL=${OSCRAT_API_URL:-}
       - OSCRAT_TEAM_SLUG=${OSCRAT_TEAM_SLUG:-cra-lab}
       - OSCRAT_AUTH_EMAIL=${OSCRAT_AUTH_EMAIL:-admin@cra.local}
       - OSCRAT_AUTH_PASSWORD_FILE=/run/secrets/oscrat_admin_password
@@ -895,6 +897,10 @@ services:
       - OSCRAT_SYNC_INTERVAL=${OSCRAT_SYNC_INTERVAL:-15m}
       - OPENBAO_URL=http://openbao:8200
       - OPENBAO_TOKEN_FILE=/run/secrets/openbao_signer_token
+      - SSO_ENABLED=${SSO_ENABLED:-false}
+      - CRAKIT_DTRACK_UI_URL=https://sbom.${CRA_DOMAIN:-cra.local}
+      - CRAKIT_HAWKBIT_UI_URL=https://ota-ui.${CRA_DOMAIN:-cra.local}
+      - CRAKIT_DOSSIER_SIGN_KEY=${CRAKIT_DOSSIER_SIGN_KEY:-}
       - ALERT_WEBHOOK_URL=${ALERT_WEBHOOK_URL:-}
     secrets:
       - triage_webhook_secret
@@ -972,6 +978,7 @@ services:
       - hawkbit_data:/src/hawkbit:ro
       - headscale_data:/src/headscale:ro
       - openbao_data:/src/openbao:ro
+      - triage_data:/src/triage:ro
       - ${CRA_DATA_DIR:-./data}/box-sbom:/src/box-sbom:ro
     entrypoint: ["restic"]
     command: ["version"]

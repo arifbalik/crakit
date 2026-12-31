@@ -29,6 +29,8 @@ Usage:
   crakit bootstrap-tls              Mint local dev TLS certs from step-ca into ./secrets/tls/
   crakit bootstrap-dtrack           Rotate Dependency-Track default admin password
   crakit sign <subcommand>          Inspect and rotate OpenBao Transit signing keys (status|keys|show|rotate|config)
+  crakit dossier <build|verify>     Build or offline-verify signed CRA Annex VII technical documentation dossiers
+  crakit sbom check <sbom.json>     Validate SBOM JSON against CRA and BSI TR-03183-2 minimum requirements
   crakit bootstrap-oscrat           Bootstrap initial OSCRAT admin user and default organization/team
   crakit sync-oscrat                Sync Dependency-Track findings/VEX, hawkBit rollouts, or backup status into OSCRAT
   crakit serve                      Run triage-bridge + CI release ingest HTTP server (:8090)
@@ -78,6 +80,10 @@ func main() {
 		err = cli.RunBootstrapDTrack(root)
 	case "sign":
 		err = cli.RunSign(root, args, os.Stdout)
+	case "dossier":
+		err = cli.RunDossier(root, args, os.Stdout)
+	case "sbom":
+		err = cli.RunSBOM(args, os.Stdout)
 	case "bootstrap-oscrat":
 		err = cli.RunBootstrapOSCRAT(root)
 	case "sync-oscrat":

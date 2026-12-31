@@ -37,6 +37,9 @@ The server fails fast at startup if a required secret is missing.
 | `OSCRAT_API_URL`, `OSCRAT_TEAM_SLUG`, `OSCRAT_AUTH_EMAIL`, `OSCRAT_AUTH_PASSWORD_FILE` | OSCRAT URL and NextAuth credentials for bootstrap, product/version creation, and compliance sync |
 | `OSCRAT_SYNC_INTERVAL` | Periodic Dependency-Track and hawkBit sync interval into OSCRAT (default `15m`, `0` to disable) |
 | `OSCRAT_API_TOKEN_FILE` | Optional Bearer token used only when pointing `OSCRAT_API_URL` at a custom webhook receiver without `OSCRAT_TEAM_SLUG` |
+| `SSO_ENABLED` | When `true`, trusts Traefik/Authelia ForwardAuth `Remote-User` headers on `/api/v1/compliance/*` |
+| `CRAKIT_DTRACK_UI_URL`, `CRAKIT_HAWKBIT_UI_URL` | Optional deep-link URLs shown in the embedded CRA Compliance UI header |
+| `CRAKIT_DOSSIER_SIGN_KEY` | Optional OpenBao Transit key name used to cryptographically sign Annex VII dossier manifests |
 
 ## HTTP endpoints
 
@@ -107,6 +110,22 @@ records sanitized backup verification metadata in OSCRAT (called automatically b
 Routed through Traefik at `https://sign.<domain>/v1/sign` with `Authorization: Bearer <sign_token>`.
 Supports single-item and multi-file or folder batch signing. See [signing.md](signing.md) and the
 reusable GitHub Actions under `actions/sign` and `actions/release`.
+
+### Native CRA Compliance UI and Dossier API (`/compliance/`, `/api/v1/compliance/*`)
+
+Routed through Traefik at `https://compliance.<domain>` (restricted by `admin-allowlist`,
+`strip-sso-headers`, and optional Authelia ForwardAuth). Auth accepts `X-Triage-Token`,
+`Authorization: Bearer <triage_webhook_secret>`, or Authelia `Remote-User` when `SSO_ENABLED=true`.
+
+- Releases ingested via `POST /v1/release`, Dependency-Track webhooks via `POST /webhook/dtrack`,
+  and backup status via `POST /v1/sync/backup` populate `<TRIAGE_STATE_DIR>/compliance/` directly.
+- Generates fail-closed Annex V Full EU DoC PDFs (`doc/full.pdf?final=true`), Annex VI Simplified
+  EU DoC PDFs (`doc/simplified.pdf?final=true`), CRA role and Annex VII compliance assessment PDFs,
+  standalone OpenVEX v0.2.0 (`vex.json`), ENISA SRP 3-stage Article 14 drafts (`srp.json`, `srp.md`,
+  `srp.pdf`, `auto_submit: false`), and signed Annex VII technical documentation dossiers
+  (`dossier.zip`).
+- CLI helpers: `crakit dossier build`, `crakit dossier verify <dossier.zip> [--pubkey pub.pem]`,
+  and `crakit sbom check <sbom.json>` (BSI TR-03183-2 v2.1.0+ checks).
 
 ## Setup and product onboarding
 

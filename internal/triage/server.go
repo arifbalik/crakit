@@ -26,6 +26,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/arifbalik/crakit/internal/compliance"
 )
 
 const (
@@ -1574,6 +1576,10 @@ func newHandlerWithClient(cfg Config, store *Store, oscrat *OscratClient) http.H
 	if oscrat == nil {
 		oscrat = NewOscratClient(cfg)
 	}
+	var compStore *compliance.Store
+	if store != nil {
+		compStore = initComplianceStore(cfg, store.stateDir)
+	}
 	maxIngest := cfg.MaxIngestBytes
 	if maxIngest <= 0 {
 		maxIngest = MaxIngestBytes
@@ -1680,6 +1686,7 @@ func newHandlerWithClient(cfg Config, store *Store, oscrat *OscratClient) http.H
 				fs := store.RecordForwardResult(ev.EventID, rawFS, time.Now().UTC())
 				item["forward_status"] = fs
 			}
+			recordComplianceWebhook(compStore, ev)
 			if cfg.AlertWebhookURL != "" && (ev.KEV || ev.ActivelyExploited) {
 				sendAlertIfNeeded(cfg, store, ev, "detected")
 			}
@@ -1912,64 +1919,67 @@ func newHandlerWithClient(cfg Config, store *Store, oscrat *OscratClient) http.H
 		}
 		s3Res := ingestSeaweedFS(cfg, product, version, files)
 		results["seaweedfs"] = s3Res
+		firstNonEmpty := func(keys ...string) string {
+			for _, k := range keys {
+				if v := fields[k]; v != "" {
+					return v
+				}
+			}
+			return ""
+		}
+		relEv := ReleaseEvidence{
+			Product: product,
+			ProductMeta: ProductMeta{
+				DisplayName: fields["product_name"],
+				Acronym:     firstNonEmpty("product_acronym", "acronym"),
+				Description: firstNonEmpty("product_description", "description"),
+				Type:        prodType,
+				Category:    prodCat,
+			},
+			Version:          version,
+			Vendor:           vendor,
+			HawkbitType:      hawkbitType,
+			ReleaseDate:      fields["release_date"],
+			SupportEndDate:   supportEndDate,
+			RepositoryURL:    firstNonEmpty("repository_url", "repo_url"),
+			GitRef:           fields["git_ref"],
+			GitRefType:       fields["git_ref_type"],
+			GitBranch:        fields["git_branch"],
+			GitTag:           fields["git_tag"],
+			CommitSHA:        firstNonEmpty("commit_sha", "git_sha"),
+			CIWorkflow:       fields["ci_workflow"],
+			CIRunID:          fields["ci_run_id"],
+			CIRunURL:         fields["ci_run_url"],
+			SigningKey:       fields["signing_key"],
+			SigningKeyHash:   fields["signing_key_hash"],
+			SigningAlgorithm: fields["signing_algorithm"],
+			Files:            files,
+			SBOMFiles:        oscratSBOMFiles,
+			ConfigScanFiles:  cfgScanFiles,
+			DTrackStatus:     asString(results["dtrack"]),
+			HawkbitStatus:    asString(results["hawkbit"]),
+			SeaweedResults:   s3Res,
+			S3Bucket:         cfg.S3Bucket,
+		}
+		signKeyLookup := relEv.SigningKey
+		if signKeyLookup == "" && hasRole(files, "signature") {
+			signKeyLookup = product
+		}
+		if signKeyLookup != "" && cfg.OpenBaoURL != "" && cfg.OpenBaoToken != "" {
+			if ki, kerr := openBaoReadKey(cfg, signKeyLookup, 0); kerr == nil {
+				relEv.SigningKey = ki.Key
+				relEv.SigningKeyType = ki.KeyType
+				relEv.SigningKeyVersion = ki.LatestVersion
+				if relEv.SigningKeyHash == "" {
+					relEv.SigningKeyHash = ki.KeyHashSHA256
+				}
+				relEv.PublicKeyPEM = ki.PublicKeyPEM
+			}
+		}
+		if csStatus := recordComplianceRelease(compStore, relEv); csStatus != "" {
+			results["compliance"] = csStatus
+		}
 		if oscrat.appConfigured() {
-			firstNonEmpty := func(keys ...string) string {
-				for _, k := range keys {
-					if v := fields[k]; v != "" {
-						return v
-					}
-				}
-				return ""
-			}
-			relEv := ReleaseEvidence{
-				Product: product,
-				ProductMeta: ProductMeta{
-					DisplayName: fields["product_name"],
-					Acronym:     firstNonEmpty("product_acronym", "acronym"),
-					Description: firstNonEmpty("product_description", "description"),
-					Type:        prodType,
-					Category:    prodCat,
-				},
-				Version:          version,
-				Vendor:           vendor,
-				HawkbitType:      hawkbitType,
-				ReleaseDate:      fields["release_date"],
-				SupportEndDate:   supportEndDate,
-				RepositoryURL:    firstNonEmpty("repository_url", "repo_url"),
-				GitRef:           fields["git_ref"],
-				GitRefType:       fields["git_ref_type"],
-				GitBranch:        fields["git_branch"],
-				GitTag:           fields["git_tag"],
-				CommitSHA:        firstNonEmpty("commit_sha", "git_sha"),
-				CIWorkflow:       fields["ci_workflow"],
-				CIRunID:          fields["ci_run_id"],
-				CIRunURL:         fields["ci_run_url"],
-				SigningKey:       fields["signing_key"],
-				SigningKeyHash:   fields["signing_key_hash"],
-				SigningAlgorithm: fields["signing_algorithm"],
-				Files:            files,
-				SBOMFiles:        oscratSBOMFiles,
-				ConfigScanFiles:  cfgScanFiles,
-				DTrackStatus:     asString(results["dtrack"]),
-				HawkbitStatus:    asString(results["hawkbit"]),
-				SeaweedResults:   s3Res,
-				S3Bucket:         cfg.S3Bucket,
-			}
-			signKeyLookup := relEv.SigningKey
-			if signKeyLookup == "" && hasRole(files, "signature") {
-				signKeyLookup = product
-			}
-			if signKeyLookup != "" && cfg.OpenBaoURL != "" && cfg.OpenBaoToken != "" {
-				if ki, kerr := openBaoReadKey(cfg, signKeyLookup, 0); kerr == nil {
-					relEv.SigningKey = ki.Key
-					relEv.SigningKeyType = ki.KeyType
-					relEv.SigningKeyVersion = ki.LatestVersion
-					if relEv.SigningKeyHash == "" {
-						relEv.SigningKeyHash = ki.KeyHashSHA256
-					}
-					relEv.PublicKeyPEM = ki.PublicKeyPEM
-				}
-			}
 			syncRes := oscrat.SyncReleaseDetailed(relEv)
 			results["oscrat"] = syncRes.Status
 			if syncRes.SbomReportStatus != "" {
@@ -2034,8 +2044,18 @@ func newHandlerWithClient(cfg Config, store *Store, oscrat *OscratClient) http.H
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_json"})
 			return
 		}
+		if compStore != nil {
+			_ = compStore.RecordBackup(compliance.BackupRecord{
+				Timestamp:        payload.Timestamp,
+				Status:           payload.Status,
+				RepositoryScheme: payload.RepositoryScheme,
+				CheckVerified:    payload.CheckVerified,
+				Databases:        payload.Databases,
+				Detail:           payload.Detail,
+			})
+		}
 		if !oscrat.appConfigured() {
-			writeJSON(w, http.StatusOK, map[string]string{"status": "skipped_not_configured"})
+			writeJSON(w, http.StatusOK, map[string]string{"status": "recorded_local"})
 			return
 		}
 		if err := oscrat.SyncBackupStatus(payload); err != nil {
@@ -2046,6 +2066,7 @@ func newHandlerWithClient(cfg Config, store *Store, oscrat *OscratClient) http.H
 	})
 
 	registerSigningRoutes(mux, cfg, maxIngest)
+	registerComplianceRoutes(mux, cfg, compStore)
 
 	return mux
 }

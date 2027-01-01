@@ -90,7 +90,7 @@ func TestReleaseConvertsSPDXFolderToCycloneDX(t *testing.T) {
 	if err := json.Unmarshal(uploadedBOM, &bom); err != nil {
 		t.Fatalf("decode converted BOM: %v", err)
 	}
-	if bom.BomFormat != "CycloneDX" || bom.SpecVersion != "1.5" {
+	if bom.BomFormat != "CycloneDX" || bom.SpecVersion != "1.6" {
 		t.Fatalf("unexpected BOM header: %+v", bom)
 	}
 	if len(bom.Components) != 2 {

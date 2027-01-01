@@ -52,12 +52,22 @@ func hasProfile(profiles, target string) bool {
 	return false
 }
 
+func oscratConfigured(env map[string]string) bool {
+	if hasProfile(env["COMPOSE_PROFILES"], "oscrat") {
+		return true
+	}
+	if strings.TrimSpace(os.Getenv("OSCRAT_API_URL")) != "" {
+		return true
+	}
+	return strings.TrimSpace(env["OSCRAT_API_URL"]) != ""
+}
+
 func missingLocalOSCRATImages(env map[string]string, activeProfiles string, exists func(string) bool) (frontend, jobrunner bool) {
 	fe := strings.TrimSpace(env["OSCRAT_FRONTEND_IMAGE"])
 	if fe == "" {
 		fe = oscratFrontendLocal
 	}
-	if fe == oscratFrontendLocal && !exists(fe) {
+	if hasProfile(activeProfiles, "oscrat") && fe == oscratFrontendLocal && !exists(fe) {
 		frontend = true
 	}
 	jr := strings.TrimSpace(env["OSCRAT_JOBRUNNER_IMAGE"])
@@ -964,10 +974,21 @@ func RunSetup(root string, args []string) error {
 		activeProfiles = env["COMPOSE_PROFILES"]
 	}
 	useSSO := hasProfile(activeProfiles, "sso")
+	useOSCRAT := hasProfile(activeProfiles, "oscrat")
 	if *dryRun {
 		fmt.Printf("[dry-run] set SSO_ENABLED=%t in .env\n", useSSO)
+		if useOSCRAT {
+			fmt.Println("[dry-run] set OSCRAT_API_URL=http://oscrat-frontend:4002 in .env")
+		} else if strings.TrimSpace(env["OSCRAT_API_URL"]) != "" {
+			fmt.Println("[dry-run] clear OSCRAT_API_URL in .env")
+		}
 	} else {
 		setEnvKey(envFile, "SSO_ENABLED", strconv.FormatBool(useSSO))
+		if useOSCRAT {
+			setEnvKey(envFile, "OSCRAT_API_URL", "http://oscrat-frontend:4002")
+		} else if strings.TrimSpace(env["OSCRAT_API_URL"]) != "" {
+			setEnvKey(envFile, "OSCRAT_API_URL", "")
+		}
 	}
 
 	if *dryRun {
@@ -1093,18 +1114,24 @@ func RunSetup(root string, args []string) error {
 			}
 		}
 	}
-	if err := ensureOSCRATSchema(root, oscratSrc, env, *dryRun); err != nil {
-		fmt.Printf("WARN: OSCRAT schema migration failed (%v).\n", err)
+	if useOSCRAT {
+		if err := ensureOSCRATSchema(root, oscratSrc, env, *dryRun); err != nil {
+			fmt.Printf("WARN: OSCRAT schema migration failed (%v).\n", err)
+		}
 	}
 	if *dryRun {
 		fmt.Println("[dry-run] crakit render")
-		fmt.Println("[dry-run] crakit bootstrap-oscrat")
+		if useOSCRAT {
+			fmt.Println("[dry-run] crakit bootstrap-oscrat")
+		}
 		fmt.Println("[dry-run] crakit bootstrap-dtrack")
 	} else {
 		if err := RunRenderAll(root); err != nil {
 			return err
 		}
-		bootstrapOSCRATWithRetry(root, false)
+		if useOSCRAT {
+			bootstrapOSCRATWithRetry(root, false)
+		}
 		for i := 0; i < 36; i++ {
 			err := RunBootstrapDTrack(root)
 			if err == nil {
@@ -1146,9 +1173,9 @@ func RunSetup(root string, args []string) error {
 		fmt.Printf("WARN: could not ensure SeaweedFS bucket (%v).\n", err)
 	}
 	if useSSO {
-		fmt.Printf("\nSetup complete. Sign in via Authelia SSO at https://auth.%s, https://oscrat.%s, or https://sbom.%s.\n", domain, domain, domain)
+		fmt.Printf("\nSetup complete. Sign in via Authelia SSO at https://auth.%s, https://compliance.%s, or https://sbom.%s.\n", domain, domain, domain)
 	} else {
-		fmt.Printf("\nSetup complete. Open https://oscrat.%s, https://sbom.%s, or run 'crakit doctor'.\n", domain, domain)
+		fmt.Printf("\nSetup complete. Open https://compliance.%s, https://sbom.%s, or run 'crakit doctor'.\n", domain, domain)
 	}
 	fmt.Println("Run 'sudo crakit logins' to view service URLs and generated passwords.")
 	return nil
@@ -1271,21 +1298,23 @@ func RunProductAdd(root string, args []string) error {
 		fmt.Println("SKIP: secrets/dtrack-metrics.key is empty; skipping Dependency-Track parent project creation.")
 	}
 
-	if oc, cfg, err := oscratClientFromRoot(root); err == nil {
-		_, created, perr := oc.EnsureProduct(slug, triage.ProductMeta{
-			DisplayName: displayName,
-			Acronym:     acronym,
-			Description: "CRA product " + slug,
-			Type:        prodType,
-			Category:    category,
-		})
-		if perr != nil {
-			return fmt.Errorf("OSCRAT product '%s' (team %s) failed: %w", displayName, cfg.OscratTeamSlug, perr)
-		}
-		if created {
-			fmt.Printf("OSCRAT product '%s' (team %s): created.\n", displayName, cfg.OscratTeamSlug)
-		} else {
-			fmt.Printf("OSCRAT product '%s' (team %s): already exists.\n", displayName, cfg.OscratTeamSlug)
+	if oscratConfigured(env) {
+		if oc, cfg, err := oscratClientFromRoot(root); err == nil {
+			_, created, perr := oc.EnsureProduct(slug, triage.ProductMeta{
+				DisplayName: displayName,
+				Acronym:     acronym,
+				Description: "CRA product " + slug,
+				Type:        prodType,
+				Category:    category,
+			})
+			if perr != nil {
+				return fmt.Errorf("OSCRAT product '%s' (team %s) failed: %w", displayName, cfg.OscratTeamSlug, perr)
+			}
+			if created {
+				fmt.Printf("OSCRAT product '%s' (team %s): created.\n", displayName, cfg.OscratTeamSlug)
+			} else {
+				fmt.Printf("OSCRAT product '%s' (team %s): already exists.\n", displayName, cfg.OscratTeamSlug)
+			}
 		}
 	}
 
@@ -1419,9 +1448,12 @@ func RunLogins(root string, out io.Writer) error {
 		rows = append(rows, loginRow{"Grafana", "https://grafana." + domain, "admin", readSecretValue(filepath.Join(secDir, "grafana-admin.pass"))})
 	}
 	rows = append(rows,
+		loginRow{"CRA Compliance", "https://compliance." + domain, "X-Triage-Token / SSO", readSecretValue(filepath.Join(secDir, "triage-webhook.secret"))},
 		loginRow{"Dependency-Track", "https://sbom." + domain, "admin", readSecretValue(filepath.Join(secDir, "dtrack-admin.pass"))},
-		loginRow{"OSCRAT", "https://oscrat." + domain, oscratEmail, readSecretValue(filepath.Join(secDir, "oscrat-admin.pass"))},
 	)
+	if hasProfile(profiles, "oscrat") {
+		rows = append(rows, loginRow{"OSCRAT", "https://oscrat." + domain, oscratEmail, readSecretValue(filepath.Join(secDir, "oscrat-admin.pass"))})
+	}
 	if hasProfile(profiles, "gitlab") {
 		rows = append(rows, loginRow{"GitLab", "https://git." + domain, "root", readSecretValue(filepath.Join(secDir, "gitlab-root.pass"))})
 	}

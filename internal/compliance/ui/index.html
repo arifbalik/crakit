@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>crakit CRA Compliance</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/compliance/app.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <strong>crakit</strong>
+      <span class="badge">EU CRA 2024/2847</span>
+    </div>
+    <nav class="tabs" id="nav-tabs">
+      <button type="button" class="tab active" data-tab="products">Products &amp; Dossiers</button>
+      <button type="button" class="tab" data-tab="checklists">Checklists</button>
+      <button type="button" class="tab" data-tab="doc">EU DoC (Annex V / VI)</button>
+      <button type="button" class="tab" data-tab="incidents">Art. 14 / ENISA SRP</button>
+      <button type="button" class="tab" data-tab="org">Organization</button>
+    </nav>
+    <div class="ext-links" id="ext-links"></div>
+  </header>
+
+  <main class="container">
+    <div id="auth-banner" class="card hidden">
+      <h2>API Token Required</h2>
+      <p>Enter your <code>X-Triage-Token</code> (or sign in via Authelia SSO when enabled).</p>
+      <div class="row">
+        <input id="token-input" type="password" placeholder="X-Triage-Token">
+        <button type="button" id="token-save">Connect</button>
+      </div>
+    </div>
+
+    <div id="status-msg" class="toast hidden"></div>
+
+    <section id="tab-products" class="panel">
+      <div class="panel-head">
+        <h1>Products, Releases &amp; Annex VII Dossiers</h1>
+        <button type="button" id="btn-refresh">Refresh</button>
+      </div>
+      <div id="products-list" class="stack"></div>
+    </section>
+
+    <section id="tab-checklists" class="panel hidden">
+      <div class="panel-head">
+        <h1>CRA Compliance Checklists</h1>
+        <div class="row">
+          <select id="checklist-scope"></select>
+          <a id="checklist-pdf-link" class="btn" target="_blank" rel="noopener">Export Assessment PDF</a>
+        </div>
+      </div>
+      <div id="checklist-summary" class="summary-bar"></div>
+      <div id="checklist-body" class="stack"></div>
+    </section>
+
+    <section id="tab-doc" class="panel hidden">
+      <div class="panel-head">
+        <h1>EU Declaration of Conformity (Annex V &amp; VI)</h1>
+        <select id="doc-version-select"></select>
+      </div>
+      <div id="doc-issues" class="alert hidden"></div>
+      <form id="doc-form" class="card grid">
+        <label>Reference Number<input name="reference_number" placeholder="DOC-PRODUCT-2026-001"></label>
+        <label>Model / Type / Batch<input name="model_type_number" placeholder="MODEL-V1"></label>
+        <label>Unique Identification (SKU/GTIN)<input name="unique_identification" placeholder="SKU-001"></label>
+        <label>Full EU DoC URL (Annex VI)<input name="full_doc_url" placeholder="https://example.com/compliance/doc.pdf"></label>
+        <label class="wide">Object Description (Annex V(4))<textarea name="object_description" rows="2"></textarea></label>
+        <label>Product Photo Reference (Annex V(4))<input name="product_image_ref" placeholder="photos/device-front.jpg"></label>
+        <label class="wide">Union Harmonisation Legislation (one per line, must include Regulation (EU) 2024/2847)<textarea name="harmonisation_legislation" rows="2"></textarea></label>
+        <label class="wide">Harmonised Standards / Common Specs (one per line)<textarea name="standards_and_specs" rows="2"></textarea></label>
+        <label>Notified Body Name (if applicable)<input name="notified_body_name"></label>
+        <label>Notified Body 4-Digit Number<input name="notified_body_number"></label>
+        <label>Conformity Module (A / B+C / H)<input name="conformity_module"></label>
+        <label>Certificate ID<input name="certificate_id"></label>
+        <label>Place of Issue<input name="place_of_issue" placeholder="Berlin, Germany"></label>
+        <label>Date of Issue (YYYY-MM-DD)<input name="date_of_issue" placeholder="2026-12-31"></label>
+        <label>Signatory Name<input name="signatory_name"></label>
+        <label>Signatory Function<input name="signatory_function" placeholder="Managing Director"></label>
+        <label class="wide">Additional Information (Annex V(8))<textarea name="additional_info" rows="2"></textarea></label>
+        <div class="wide row">
+          <button type="submit">Save DoC Metadata</button>
+          <button type="button" id="btn-doc-draft">Download Draft Annex V PDF</button>
+          <button type="button" id="btn-doc-final">Download Final Annex V PDF (Fail-Closed)</button>
+          <button type="button" id="btn-doc-simple">Download Annex VI Simplified PDF</button>
+        </div>
+      </form>
+    </section>
+
+    <section id="tab-incidents" class="panel hidden">
+      <div class="panel-head">
+        <h1>Article 14 Incidents &amp; ENISA SRP Drafts</h1>
+        <span class="badge warn">Human submission required (auto_submit=false)</span>
+      </div>
+      <div id="incidents-list" class="stack"></div>
+    </section>
+
+    <section id="tab-org" class="panel hidden">
+      <div class="panel-head">
+        <h1>Manufacturer Organization Profile</h1>
+      </div>
+      <form id="org-form" class="card grid">
+        <label>Legal Manufacturer Name<input name="name"></label>
+        <label>Team Slug<input name="slug"></label>
+        <label class="wide">Full Postal Address<input name="postal_address"></label>
+        <label>Contact Email<input name="contact_email" type="email"></label>
+        <label>Coordinating CSIRT<input name="coordinating_csirt" placeholder="BSI / CERT-Bund"></label>
+        <label>Authorised Rep Name (optional)<input name="authorized_rep_name"></label>
+        <label>Authorised Rep Address (optional)<input name="authorized_rep_address"></label>
+        <label class="wide">Public Full EU DoC Base URL (Annex VI)<input name="full_doc_base_url" placeholder="https://example.com/compliance/doc"></label>
+        <div class="wide row">
+          <button type="submit">Save Organization</button>
+        </div>
+      </form>
+    </section>
+  </main>
+
+  <script src="/compliance/app.js"></script>
+</body>
+</html>

@@ -26,7 +26,7 @@ npx playwright install chromium
 | --- | --- | --- |
 | `CRA_DOMAIN` | `cra.local` | Base domain served by Traefik |
 | `CRA_HOST_IP` | empty | Optional appliance IP passed via Chromium `--host-resolver-rules` and Node DNS lookup |
-| `CRA_PROFILES` | `sso,observability` | Comma-separated active profiles (`sso`, `observability`, `ota`, `gitea`, `gitlab`, `oscrat-worker`, `vpn`, `signing`, `backup`) |
+| `CRA_PROFILES` | `sso,observability` | Comma-separated active profiles (`oscrat`, `sso`, `observability`, `ota`, `gitea`, `gitlab`, `oscrat-worker`, `vpn`, `signing`, `backup`) |
 | `CRA_CA_CERT` | `${CRAKIT_DIR}/secrets/tls/ca.crt` if present | PEM CA certificate trusted by Node HTTPS clients and an isolated Chromium NSS DB |
 | `CRA_INSECURE_TLS` | `0` | Set to `1` only to bypass TLS verification during debugging; strict TLS is enforced by default |
 | `CRA_CHROMIUM_BIN` | empty | Optional path to a system Chromium binary instead of the Playwright-managed build |
@@ -90,7 +90,7 @@ Core projects (`--project=authelia-sso --project=core`):
 2. `tests/02-oscrat-ui.spec.mjs`: OSCRAT auto-bootstrapped admin and team verification, Authelia OIDC
    PKCE browser login, fresh-context credentials login, and team workspace rendering.
 3. `tests/03-product-and-release.spec.mjs`: `crakit product add`, CI release ingest (`POST /v1/release`
-   with CycloneDX SBOM and firmware), raw SPDX 2.3 to CycloneDX 1.5 conversion with unregistered product
+   with CycloneDX SBOM and firmware), raw SPDX 2.3 to CycloneDX 1.6 conversion with unregistered product
    auto-creation, SeaweedFS SigV4 readback, OSCRAT attachments and Annex VII Release Evidence docs, and
    OSCRAT plus Dependency-Track UI verification.
 4. `tests/04-webhook-triage.spec.mjs`: Live Dependency-Track v5 webhook delivery to `triage-bridge`,

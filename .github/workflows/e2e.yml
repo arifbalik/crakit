@@ -31,7 +31,7 @@ env:
   OSCRAT_REPO: arifbalik/OSCRAT
   OSCRAT_REF: 2b01c16773d38bfd982d4c1d0603e8b9ba0042de
   CRA_DOMAIN: cra.local
-  CRA_PROFILES: sso,observability
+  CRA_PROFILES: oscrat,sso,observability
   OSCRAT_TEAM_SLUG: cra-lab
   OSCRAT_AUTH_EMAIL: admin@cra.local
   NODE_TOOL_IMAGE: node:22-bookworm-slim
@@ -129,7 +129,7 @@ jobs:
       - name: Configure /etc/hosts and bind Traefik to 127.0.0.1
         run: |
           set -euo pipefail
-          echo "127.0.0.1 ${CRA_DOMAIN} auth.${CRA_DOMAIN} grafana.${CRA_DOMAIN} oscrat.${CRA_DOMAIN} sbom.${CRA_DOMAIN} sbom-api.${CRA_DOMAIN} ingest.${CRA_DOMAIN} ci-grpc.${CRA_DOMAIN}" \
+          echo "127.0.0.1 ${CRA_DOMAIN} compliance.${CRA_DOMAIN} auth.${CRA_DOMAIN} grafana.${CRA_DOMAIN} oscrat.${CRA_DOMAIN} sbom.${CRA_DOMAIN} sbom-api.${CRA_DOMAIN} ingest.${CRA_DOMAIN} ci-grpc.${CRA_DOMAIN}" \
             | sudo tee -a /etc/hosts >/dev/null
           cat > docker-compose.override.yml <<'YAML'
           services:

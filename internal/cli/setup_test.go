@@ -346,25 +346,30 @@ func TestProvisionDTrackWebhookAbortsOnSecretManagerFailure(t *testing.T) {
 func TestMissingLocalOSCRATImages(t *testing.T) {
 	none := func(string) bool { return false }
 	fe, jr := missingLocalOSCRATImages(map[string]string{}, "ota,sso", none)
-	if !fe || jr {
-		t.Fatalf("default without oscrat-worker: got fe=%t jr=%t, want true false", fe, jr)
+	if fe || jr {
+		t.Fatalf("without oscrat profile: got fe=%t jr=%t, want false false", fe, jr)
 	}
 
-	fe, jr = missingLocalOSCRATImages(map[string]string{}, "ota,oscrat-worker,sso", none)
+	fe, jr = missingLocalOSCRATImages(map[string]string{}, "oscrat,ota,sso", none)
+	if !fe || jr {
+		t.Fatalf("with oscrat profile only: got fe=%t jr=%t, want true false", fe, jr)
+	}
+
+	fe, jr = missingLocalOSCRATImages(map[string]string{}, "oscrat,ota,oscrat-worker,sso", none)
 	if !fe || !jr {
-		t.Fatalf("default with oscrat-worker: got fe=%t jr=%t, want true true", fe, jr)
+		t.Fatalf("with oscrat and oscrat-worker: got fe=%t jr=%t, want true true", fe, jr)
 	}
 
 	fe, jr = missingLocalOSCRATImages(map[string]string{
 		"OSCRAT_FRONTEND_IMAGE":  "ghcr.io/example/oscrat-frontend:v1",
 		"OSCRAT_JOBRUNNER_IMAGE": "ghcr.io/example/oscrat-jobrunner:v1",
-	}, "oscrat-worker", none)
+	}, "oscrat,oscrat-worker", none)
 	if fe || jr {
 		t.Fatalf("registry images should not trigger local build: got fe=%t jr=%t", fe, jr)
 	}
 
 	present := func(img string) bool { return img == oscratFrontendLocal }
-	fe, jr = missingLocalOSCRATImages(map[string]string{}, "oscrat-worker", present)
+	fe, jr = missingLocalOSCRATImages(map[string]string{}, "oscrat,oscrat-worker", present)
 	if fe || !jr {
 		t.Fatalf("existing frontend with missing jobrunner: got fe=%t jr=%t, want false true", fe, jr)
 	}
@@ -459,13 +464,14 @@ func TestRunLogins(t *testing.T) {
 		t.Fatal(err)
 	}
 	files := map[string]string{
-		".env":                       "CRA_DOMAIN=cra.test\nCOMPOSE_PROFILES=sso,observability,gitlab,ota\nOSCRAT_AUTH_EMAIL=ops@cra.test\n",
-		"secrets/sso-admin.pass":     "sso-pw\n",
-		"secrets/grafana-admin.pass": "graf-pw\n",
-		"secrets/dtrack-admin.pass":  "dt-pw\n",
-		"secrets/oscrat-admin.pass":  "osc-pw\n",
-		"secrets/gitlab-root.pass":   "gl-pw\n",
-		"secrets/hawkbit.properties": "spring.datasource.password=db\nhawkbit.security.user.admin.password={noop}hb-pw\n",
+		".env":                          "CRA_DOMAIN=cra.test\nCOMPOSE_PROFILES=oscrat,sso,observability,gitlab,ota\nOSCRAT_AUTH_EMAIL=ops@cra.test\n",
+		"secrets/triage-webhook.secret": "triage-tok\n",
+		"secrets/sso-admin.pass":        "sso-pw\n",
+		"secrets/grafana-admin.pass":    "graf-pw\n",
+		"secrets/dtrack-admin.pass":     "dt-pw\n",
+		"secrets/oscrat-admin.pass":     "osc-pw\n",
+		"secrets/gitlab-root.pass":      "gl-pw\n",
+		"secrets/hawkbit.properties":    "spring.datasource.password=db\nhawkbit.security.user.admin.password={noop}hb-pw\n",
 	}
 	for rel, content := range files {
 		if err := os.WriteFile(filepath.Join(root, rel), []byte(content), 0o600); err != nil {
@@ -479,6 +485,7 @@ func TestRunLogins(t *testing.T) {
 	}
 	out := buf.String()
 	for _, want := range []string{
+		"https://compliance.cra.test", "triage-tok",
 		"https://auth.cra.test", "sso-pw",
 		"https://grafana.cra.test", "graf-pw",
 		"https://sbom.cra.test", "dt-pw",
@@ -664,5 +671,62 @@ func TestWriteAutheliaUsersFileReplacesReadOnlyPlaceholder(t *testing.T) {
 	}
 	if info.Mode().Perm() != 0o444 {
 		t.Fatalf("expected mode 0444, got %o", info.Mode().Perm())
+	}
+}
+
+func TestOscratConfiguredOptional(t *testing.T) {
+	t.Setenv("OSCRAT_API_URL", "")
+	if oscratConfigured(map[string]string{"COMPOSE_PROFILES": "ota,sso"}) {
+		t.Fatal("expected oscratConfigured=false without oscrat profile or OSCRAT_API_URL")
+	}
+	if !oscratConfigured(map[string]string{"COMPOSE_PROFILES": "oscrat,sso"}) {
+		t.Fatal("expected oscratConfigured=true when oscrat profile is enabled")
+	}
+	if !oscratConfigured(map[string]string{"OSCRAT_API_URL": "http://oscrat-frontend:4002"}) {
+		t.Fatal("expected oscratConfigured=true when OSCRAT_API_URL is set in .env")
+	}
+	t.Setenv("OSCRAT_API_URL", "https://oscrat.lab.example")
+	if !oscratConfigured(map[string]string{}) {
+		t.Fatal("expected oscratConfigured=true when OSCRAT_API_URL is set in env")
+	}
+}
+
+func TestRenderGrafanaHubOscratOptional(t *testing.T) {
+	root := t.TempDir()
+	tmpl := filepath.Join(root, "tmpl.json")
+	out := filepath.Join(root, "out.json")
+	if err := os.WriteFile(tmpl, []byte(`{"panels":[{"id":100}]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".env"), []byte("CRA_DOMAIN=lab.example\nCOMPOSE_PROFILES=sso,observability\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("CRA_ACTIVE_SERVICES", "triage-bridge,dtrack")
+	if err := RenderGrafanaHub(root, tmpl, out); err != nil {
+		t.Fatalf("RenderGrafanaHub failed: %v", err)
+	}
+	raw, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(raw)
+	if !strings.Contains(text, "https://compliance.lab.example") {
+		t.Fatalf("expected CRA Compliance link in core Grafana hub:\n%s", text)
+	}
+	if strings.Contains(text, "https://oscrat.lab.example") {
+		t.Fatalf("unexpected OSCRAT link when oscrat service/profile is disabled:\n%s", text)
+	}
+
+	t.Setenv("CRA_ACTIVE_SERVICES", "triage-bridge,oscrat,dtrack")
+	if err := RenderGrafanaHub(root, tmpl, out); err != nil {
+		t.Fatalf("RenderGrafanaHub with oscrat failed: %v", err)
+	}
+	raw, err = os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), "https://oscrat.lab.example") {
+		t.Fatalf("expected OSCRAT link when oscrat service is active:\n%s", string(raw))
 	}
 }

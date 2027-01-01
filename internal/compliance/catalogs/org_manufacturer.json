@@ -1,0 +1,700 @@
+{
+  "id": "org_manufacturer",
+  "title": "CRA Manufacturer Organization Obligations",
+  "scope": "org",
+  "role": "MANUFACTURER",
+  "regulation": "Regulation (EU) 2024/2847",
+  "source_license": "Apache-2.0 (adapted from OSCRAT Platform compliance assessments)",
+  "areas": [
+    {
+      "id": 1,
+      "name": "Cybersecurity in Product Lifecycle",
+      "type": "questionnaire",
+      "requirements": [
+        {
+          "id": "ESO1",
+          "requirement": "Secure Product Design",
+          "cra_reference": "Article 13 (1)(2)(3)(4); Annex I Part I (1), (2)(d),(2)(g),(2)(j),(2)(k); Annex VII (3)",
+          "section": "",
+          "hint": "Secure-by-design from earliest phases; reduce attack surface; defense in depth; least privilege across layers.",
+          "questions": [
+            {
+              "id": "ESO1-Q1",
+              "text": "Are security requirements specified and validated early in the product design and specification phases?",
+              "answer_type": "boolean",
+              "evidence_required": false
+            },
+            {
+              "id": "ESO1-Q2",
+              "text": "Are attack surfaces identified and minimized during the design phase?",
+              "answer_type": "boolean",
+              "evidence_required": false
+            },
+            {
+              "id": "ESO1-Q3",
+              "text": "How do you assess potential cybersecurity risks during the design and development of your products?",
+              "answer_type": "text",
+              "evidence_required": false
+            },
+            {
+              "id": "ESO1-Q4",
+              "text": "How do you determine what level of protection is appropriate based on those identified risks?",
+              "answer_type": "text",
+              "evidence_required": false
+            },
+            {
+              "id": "ESO1-Q5",
+              "text": "How are “security by design” principles applied across the different layers of your system, such as hardware, software, and user interfaces?",
+              "answer_type": "text",
+              "evidence_required": false
+            },
+            {
+              "id": "ESO1-Q6",
+              "text": "How do you apply “defense in depth” principles across the various layers of your system architecture?",
+              "answer_type": "text",
+              "evidence_required": false
+            },
+            {
+              "id": "ESO1-Q7",
+              "text": "How is the principle of “least privilege” implemented across the different layers of your system, including user access, processes, and components?",
+              "answer_type": "text",
+              "evidence_required": false
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "name": "Product development processes",
+      "type": "questionnaire",
+      "requirements": [
+        {
+          "id": "ESO2",
+          "requirement": "Secure Development Practices",
+          "cra_reference": "Article 13 (14); Annex I Part I (2)(d),(j); Annex I Part II (3)",
+          "section": "",
+          "hint": "Keep secure engineering practices up to date; separate dev/test/prod; define and enforce secure coding; formal code reviews with security checks.",
+          "questions": [
+            {
+              "id": "ESO2-Q1",
+              "text": "Are secure engineering practices regularly reviewed and updated to address new threats and technologies?",
+              "answer_type": "boolean",
+              "evidence_required": false
+            },
+            {
+              "id": "ESO2-Q2",
+              "text": "How are secure engineering principles applied throughout the development lifecycle, and how are these principles reflected in the rules or standards governing software development?",
+              "answer_type": "text",
+              "evidence_required": false
+            },
+            {
+              "id": "ESO2-Q3",
+              "text": "Are development, testing, and production environments separated and appropriately secured?",
+              "answer_type": "boolean",
+              "evidence_required": false
+            },
+            {
+              "id": "ESO2-Q4",
+              "text": "How are secure coding standards enforced?",
+              "answer_type": "text",
+              "evidence_required": false
+            },
+            {
+              "id": "ESO2-Q5",
+              "text": "Do secure coding standards cover all relevant programming languages?",
+              "answer_type": "boolean",
+              "evidence_required": false
+            },
+            {
+              "id": "ESO2-Q6",
+              "text": "Are insecure coding practices (e.g., hardcoded credentials) explicitly prohibited?",
+              "answer_type": "boolean",
+              "evidence_required": false
+            },
+            {
+              "id": "ESO2-Q7",
+              "text": "Is there a formal code review process in place that includes security checks before code is approved and released?",
+              "answer_type": "boolean",
+              "evidence_required": false
+            }
+          ]
+        },
+        {
+          "id": "ESO3",
+          "requirement": "Outsourced Development",
+          "cra_reference": "Article 13 (5),(6)",
+          "section": "",
+          "hint": "Manufacturer remains responsible; include secure dev obligations in contracts; audits/assessments for third parties.",
+          "questions": [
+            {
+              "id": "ESO3-Q1",
+              "text": "Are contracts with third parties required to include secure development obligations? If yes, provide evidence.",
+              "answer_type": "boolean",
+              "evidence_required": false
+            },
+            {
+              "id": "ESO3-Q2",
+              "text": "Are security audits or assessments conducted for outsourced development activities?",
+              "answer_type": "boolean",
+              "evidence_required": false
+            }
+          ]
+        },
+        {
+          "id": "ESO4",
+          "requirement": "Security Testing and Vulnerability Remediation",
+          "cra_reference": "Article 13 (1),(6),(8); Annex I Part II (1),(3); Annex VII (6)",
+          "section": "",
+          "hint": "Regular vulnerability testing; keep records; evaluate & remediate promptly; manage third-party component vulnerabilities; deliver timely security updates.",
+          "questions": [
+            {
+              "id": "ESO4-Q1",
+              "text": "Is regular vulnerability testing performed on the product?",
+              "answer_type": "boolean",
+              "evidence_required": false
+            },
+            {
+              "id": "ESO4-Q2",
+              "text": "Describe the security testing and vulnerability assessment process.",
+              "answer_type": "text",
+              "evidence_required": false
+            },
+            {
+              "id": "ESO4-Q3",
+              "text": "Are records of vulnerability assessments and remediation activities maintained?",
+              "answer_type": "boolean",
+              "evidence_required": false
+            },
+            {
+              "id": "ESO4-Q4",
+              "text": "How are identified vulnerabilities evaluated and prioritized for remediation?",
+              "answer_type": "text",
+              "evidence_required": false
+            },
+            {
+              "id": "ESO4-Q5",
+              "text": "Is there a process to manage vulnerabilities in third-party components?",
+              "answer_type": "boolean",
+              "evidence_required": false
+            },
+            {
+              "id": "ESO4-Q6",
+              "text": "How are timely security updates delivered to address identified vulnerabilities?",
+              "answer_type": "text",
+              "evidence_required": false
+            },
+            {
+              "id": "ESO4-Q7",
+              "text": "Are all reported vulnerabilities assessed within a defined timeframe for severity, exploitability, and impact (e.g., using CVSS or similar methodology)?",
+              "answer_type": "boolean",
+              "evidence_required": false
+            },
+            {
+              "id": "ESO4-Q8",
+              "text": "How does your organization prioritize and document remediation activities for confirmed vulnerabilities?",
+              "answer_type": "text",
+              "evidence_required": false
+            },
+            {
+              "id": "ESO4-Q9",
+              "text": "Is there a defined and enforced timeline for developing and releasing security updates for vulnerabilities once verified?",
+              "answer_type": "boolean",
+              "evidence_required": false
+            },
+            {
+              "id": "ESO4-Q10",
+              "text": "Are security updates provided separately from functionality updates wherever technically feasible?",
+              "answer_type": "boolean",
+              "evidence_required": false
+            }
+          ]
+        },
+        {
+          "id": "ESO5",
+          "requirement": "Third-party Component and Supply Chain Management",
+          "cra_reference": "Article 13 (5),(6),(8); Article 14 (8); Annex I Part II (1),(4),(6)",
+          "section": "",
+          "hint": "Many products today are built using third-party components, including open-source software, libraries, firmware, and even hardware modules. These parts can introduce vulnerabilities that affect your product, so it’s important to manage them carefully. You should be able to describe how your organization tracks and assesses risks coming from third-party components. This includes checking if those components have known vulnerabilities, whether they are being actively maintained, and whether secure updates are available. It’s important to keep these components up to date—which means regularly checking for new versions, testing compatibility, and applying patches as needed. You should also ensure you have a way to identify what components are in your product, typically through something like a Software Bill of Materials (SBOM), which lists all the included parts and their versions.\n\nWhen a vulnerability is discovered, it’s not enough to fix your own code—you also need to communicate effectively with your upstream suppliers (who made the component) and your downstream customers (who use your product). If you develop a patch or workaround for a third-party component, it’s best practice to share the fix—such as updated code or documentation—with the original creator of that component or with others using it. This should ideally be done in a machine-readable format to make automation and integration into security tools easier (e.g., JSON, SPDX for SBOMs). Clear documentation and consistent communication are key to ensuring that vulnerabilities don’t linger in your supply chain and that all affected parties can respond quickly.",
+          "questions": [
+            {
+              "id": "ESO5-Q1",
+              "text": "How does your organization manage vulnerabilities originating from third-party or open-source components? Is there a process in place to identify vulnerabilities in third-party components?",
+              "answer_type": "text",
+              "evidence_required": false
+            },
+            {
+              "id": "ESO5-Q2",
+              "text": "How do you validate and keep third-party libraries and components up to date to ensure they remain secure?",
+              "answer_type": "text",
+              "evidence_required": false
+            },
+            {
+              "id": "ESO5-Q3",
+              "text": "How do you share vulnerability information with your upstream suppliers and downstream customers when issues are identified?",
+              "answer_type": "text",
+              "evidence_required": false
+            },
+            {
+              "id": "ESO5-Q4",
+              "text": "When you make changes to software or hardware to fix a vulnerability, how do you share the updated code or documentation with the team or company responsible for that component?",
+              "answer_type": "text",
+              "evidence_required": false
+            },
+            {
+              "id": "ESO5-Q5",
+              "text": "Do you ensure that this information is provided in a machine-readable format that’s easy to process?",
+              "answer_type": "boolean",
+              "evidence_required": false
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "name": "Reporting processes",
+      "type": "questionnaire",
+      "requirements": [
+        {
+          "id": "ESO6",
+          "requirement": "Vulnerability Disclosure and Advisory Publication",
+          "cra_reference": "Article 14 (8); Annex I Part II (4),(7)",
+          "section": "",
+          "hint": "Have a disclosure policy; advisories include issue, affected products, severity, remediation; ensure authenticity; sometimes delay technical details with justification.",
+          "questions": [
+            {
+              "id": "ESO6-Q1",
+              "text": "Is there a formal process for publishing vulnerability advisories that includes clear, accessible remediation guidance for users?",
+              "answer_type": "boolean",
+              "evidence_required": false
+            },
+            {
+              "id": "ESO6-Q2",
+              "text": "When publishing a security advisory, do you include information about the vulnerability, affected products, severity, and remediation steps?",
+              "answer_type": "boolean",
+              "evidence_required": false
+            },
+            {
+              "id": "ESO6-Q3",
+              "text": "How do you ensure the authenticity of the advisory (e.g., digital signatures, secure website, other validation)?",
+              "answer_type": "text",
+              "evidence_required": false
+            },
+            {
+              "id": "ESO6-Q4",
+              "text": "Are there situations where you choose to delay sharing details about a fixed vulnerability because it might be safer for users?",
+              "answer_type": "boolean",
+              "evidence_required": false
+            },
+            {
+              "id": "ESO6-Q5",
+              "text": "When details are delayed, do you clearly document why the decision was made and how it was justified?",
+              "answer_type": "text",
+              "evidence_required": false
+            },
+            {
+              "id": "ESO6-Q6",
+              "text": "When you publish a security advisory, does it clearly explain how users can check if their product is affected and what steps they should take?",
+              "answer_type": "boolean",
+              "evidence_required": false
+            }
+          ]
+        },
+        {
+          "id": "ESO7",
+          "requirement": "Coordinated Vulnerability Disclosure (CVD)",
+          "cra_reference": "Article 13 (8); Article 14 (1)(2)(3)(4)(8); Annex I Part II (5),(6); Annex II (2)",
+          "section": "",
+          "hint": "Public VDP; acknowledge within 7 days; keep reporter informed; documented internal process incl. tracking & publication decisions.",
+          "questions": [
+            {
+              "id": "ESO7-Q1",
+              "text": "Do you have a public vulnerability disclosure policy committing to Coordinated Vulnerability Disclosure?",
+              "answer_type": "boolean",
+              "evidence_required": false
+            },
+            {
+              "id": "ESO7-Q2",
+              "text": "Is there a documented process for engaging with external stakeholders (reporters/coordinators) during handling?",
+              "answer_type": "boolean",
+              "evidence_required": false
+            },
+            {
+              "id": "ESO7-Q3",
+              "text": "Are reports acknowledged within 7 calendar days and are reporters informed of results and publication plans?",
+              "answer_type": "boolean",
+              "evidence_required": false
+            },
+            {
+              "id": "ESO7-Q4",
+              "text": "Do you confirm receipt within 7 days for any submitted potential vulnerability?",
+              "answer_type": "boolean",
+              "evidence_required": false
+            },
+            {
+              "id": "ESO7-Q5",
+              "text": "How do you keep the reporter informed during investigation and disclosure planning?",
+              "answer_type": "text",
+              "evidence_required": false
+            }
+          ]
+        },
+        {
+          "id": "ESO8",
+          "requirement": "Processing & Monitoring of Vulnerability Reporting",
+          "cra_reference": "Article 13 (17); Annex I Part II (2),(6); Annex II (2)",
+          "section": "",
+          "hint": "Provide secure intake; monitor channels; track reports; include affected product/nature/mitigation; keep stakeholders informed.",
+          "questions": [
+            {
+              "id": "ESO8-Q1",
+              "text": "Is there a secure, reliable mechanism (e.g., encrypted email or protected web form) to report vulnerabilities?",
+              "answer_type": "text",
+              "evidence_required": false
+            },
+            {
+              "id": "ESO8-Q2",
+              "text": "Do you regularly monitor reporting channels so new reports are handled promptly?",
+              "answer_type": "text",
+              "evidence_required": false
+            },
+            {
+              "id": "ESO8-Q3",
+              "text": "How do you track incoming reports (e.g., unique ID, status tracking)?",
+              "answer_type": "text",
+              "evidence_required": false
+            },
+            {
+              "id": "ESO8-Q4",
+              "text": "Does your general reporting include vulnerable product, nature of exploit/vulnerability, and corrective/mitigating measures?",
+              "answer_type": "boolean",
+              "evidence_required": false
+            },
+            {
+              "id": "ESO8-Q5",
+              "text": "How do you keep relevant stakeholders (reporter/partners) informed during investigation and resolution?",
+              "answer_type": "text",
+              "evidence_required": false
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "name": "Incident reporting",
+      "type": "questionnaire",
+      "requirements": [
+        {
+          "id": "ESO9",
+          "requirement": "Structured Incident Response and Timely Notification",
+          "cra_reference": "Article 14 (3)(4)(a)(4)(b)(5)(7); Article 16 (1)",
+          "section": "",
+          "hint": "Have a formal incident management policy; define severity criteria; record incidents; report severe incidents within 24h (early warning) and 72h (full).",
+          "questions": [
+            {
+              "id": "ESO9-Q1",
+              "text": "Is there an internal incident management process?",
+              "answer_type": "boolean",
+              "evidence_required": false
+            },
+            {
+              "id": "ESO9-Q2",
+              "text": "What mechanisms are implemented internally for recording incidents?",
+              "answer_type": "text",
+              "evidence_required": false
+            },
+            {
+              "id": "ESO9-Q3",
+              "text": "Who is responsible for the classification of a given security incident?",
+              "answer_type": "text",
+              "evidence_required": false
+            },
+            {
+              "id": "ESO9-Q4",
+              "text": "What are the set criteria for classifying an incident as severe?",
+              "answer_type": "text",
+              "evidence_required": false
+            },
+            {
+              "id": "ESO9-Q5",
+              "text": "How do you ensure that an early warning notification is sent within 24h of a severe incident?",
+              "answer_type": "text",
+              "evidence_required": false
+            },
+            {
+              "id": "ESO9-Q6",
+              "text": "How do you ensure that all severe incidents are notified within 72h?",
+              "answer_type": "text",
+              "evidence_required": false
+            },
+            {
+              "id": "ESO9-Q7",
+              "text": "What is the reporting channel for incidents toward the notified CSIRT?",
+              "answer_type": "text",
+              "evidence_required": false
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "name": "Single point of contact",
+      "type": "questionnaire",
+      "requirements": [
+        {
+          "id": "ESO10",
+          "requirement": "Single Point of Contact",
+          "cra_reference": "Article 13 (17); Recital (63); Annex VII point 2(b)",
+          "section": "",
+          "hint": "Designated contact (person/team) for cybersecurity; must be accessible to users and authorities; keep details up to date.",
+          "questions": [
+            {
+              "id": "ESO10-Q1",
+              "text": "Do you have a clearly designated single point of contact for cybersecurity issues related to your product?",
+              "answer_type": "boolean",
+              "evidence_required": false
+            },
+            {
+              "id": "ESO10-Q2",
+              "text": "Is the contact information readily accessible to users and market surveillance authorities? Provide public details (email/phone/web form or URL).",
+              "answer_type": "text",
+              "evidence_required": false
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "name": "Documentation of processes",
+      "type": "questionnaire",
+      "requirements": [
+        {
+          "id": "ESO11",
+          "requirement": "Processes for reporting to CSIRT/ENISA",
+          "cra_reference": "Article 14 (2)(8); Annex VII point 2(b)",
+          "section": "",
+          "hint": "Provide early warning (24h), detailed report (72h), final report (14 days for vulnerabilities, 1 month for severe incidents); ensure machine-readable formats.",
+          "questions": [
+            {
+              "id": "ESO11-Q1",
+              "text": "Does the documentation include early warning about actively exploited vulnerabilities to be sent within 24h?",
+              "answer_type": "boolean",
+              "evidence_required": false
+            },
+            {
+              "id": "ESO11-Q2",
+              "text": "Does the documentation include a process for detailed vulnerability reports within 72h?",
+              "answer_type": "boolean",
+              "evidence_required": false
+            },
+            {
+              "id": "ESO11-Q3",
+              "text": "Does the documentation include a process for final vulnerability reports within 14 days of corrective measures?",
+              "answer_type": "boolean",
+              "evidence_required": false
+            },
+            {
+              "id": "ESO11-Q4",
+              "text": "Does the documentation include a process for final incident reports within one month, with required data (description, severity, root cause, mitigations)?",
+              "answer_type": "text",
+              "evidence_required": false
+            },
+            {
+              "id": "ESO11-Q5",
+              "text": "Are incident/vulnerability reports provided in a machine-readable format suitable for automatic processing?",
+              "answer_type": "boolean",
+              "evidence_required": false
+            },
+            {
+              "id": "ESO11-Q6",
+              "text": "Is the coordinated vulnerability disclosure policy documented and provided with the product?",
+              "answer_type": "boolean",
+              "evidence_required": false
+            },
+            {
+              "id": "ESO11-Q7",
+              "text": "Does the technical documentation provide a description of the process and procedures for reporting to a CSIRT and ENISA actively exploited vulnerabilities and serious security incidents of the product?",
+              "answer_type": "boolean",
+              "evidence_required": false
+            },
+            {
+              "id": "ESO11-Q8",
+              "text": "What information is collected and reported during the vulnerability disclosure and reporting process?\nIn particular, how are the following aspects addressed (if at all)?\n– The nature, severity, and potential impact of the vulnerability;\n– Any known or suspected exploitation by malicious actors;\n– The security updates or other mitigation measures implemented in response.",
+              "answer_type": "boolean",
+              "evidence_required": false
+            },
+            {
+              "id": "ESO11-Q9",
+              "text": "Does the reporting procedures, incident final report templates include gathering and reporting at least the following data:\n(i) a detailed description of the incident, including its severity and impact;\n(ii) the type of threat or root cause that is likely to have triggered the incident;\n(iii) applied and ongoing mitigation measures?",
+              "answer_type": "boolean",
+              "evidence_required": false
+            }
+          ]
+        },
+        {
+          "id": "ESO12",
+          "requirement": "Support period – updating technical documentation",
+          "cra_reference": "Article 31 (2)",
+          "section": "",
+          "hint": "Continuously update technical documentation at least during the support period.",
+          "questions": [
+            {
+              "id": "ESO12-Q1",
+              "text": "Is there a procedure for updating technical documentation during the support period?",
+              "answer_type": "boolean",
+              "evidence_required": false
+            }
+          ]
+        },
+        {
+          "id": "ESO13",
+          "requirement": "Documentation & Traceability",
+          "cra_reference": "Article 13 (13); Article 18 (1)(3); Article 23 (1)(2)",
+          "section": "",
+          "hint": "Keep documentation & EU Declaration of Conformity for 10 years (or longer if support period >10 years); provide visible product identifier; provide EU DoC or simplified version with link.",
+          "questions": [
+            {
+              "id": "ESO13-Q1",
+              "text": "Do you keep the product’s technical documentation and EU Declaration of Conformity available for at least 10 years (or longer if support period is longer)?",
+              "answer_type": "boolean",
+              "evidence_required": false
+            },
+            {
+              "id": "ESO13-Q2",
+              "text": "Do your products carry a visible and unique identifier (type/batch/serial), or if not feasible, is it clearly on packaging or documentation?",
+              "answer_type": "boolean",
+              "evidence_required": false
+            },
+            {
+              "id": "ESO13-Q3",
+              "text": "Do you provide a full EU DoC or a simplified version with a direct link to the full version online?",
+              "answer_type": "boolean",
+              "evidence_required": false
+            },
+            {
+              "id": "ESO13-Q4",
+              "text": "How is the process of keeping technical documentation and EU DoC available for market surveillance authorities organized?",
+              "answer_type": "text",
+              "evidence_required": false
+            },
+            {
+              "id": "ESO13-Q5",
+              "text": "How do you ensure conformity is maintained for series production?",
+              "answer_type": "boolean",
+              "evidence_required": false
+            },
+            {
+              "id": "ESO13-Q6",
+              "text": "Where are records/templates for incident/vulnerability reporting processes maintained?",
+              "answer_type": "text",
+              "evidence_required": false
+            }
+          ]
+        },
+        {
+          "id": "ESO14",
+          "requirement": "Specific documentation requirements",
+          "cra_reference": "Article 31 (4); Article 13 (13); Article 13 (14)",
+          "section": "",
+          "hint": "Documentation must include update timelines; provide internet address for DoC; coordinated vulnerability disclosure policy documented.",
+          "questions": [
+            {
+              "id": "ESO14-Q1",
+              "text": "Is it documented that technical documentation is updated throughout the support period?",
+              "answer_type": "boolean",
+              "evidence_required": false
+            },
+            {
+              "id": "ESO14-Q2",
+              "text": "Provide the internet address where the EU Declaration of Conformity can be accessed (if applicable).",
+              "answer_type": "text",
+              "evidence_required": false
+            },
+            {
+              "id": "ESO14-Q3",
+              "text": "Is the policy on coordinated vulnerability disclosure documented and provided with the product?",
+              "answer_type": "boolean",
+              "evidence_required": false
+            }
+          ]
+        },
+        {
+          "id": "ES013",
+          "requirement": "Description about assessment of the cybersecurity risks",
+          "cra_reference": "Article 13(2); Annex I Part 1 points (1), (2); Annex I Part 2; ANNEX VII, point (3); ISO/IEC 27005, ISO/IEC 31000; Article 13 (2)(3)(4)(7)",
+          "section": "",
+          "hint": "The technical documentation shall include an assessment of the cybersecurity risks against which the product with digital elements is then designed, developed, manufactured, supplied and maintained (in accordance with Article 13).\n\nThe risk assessment shall include, at a minimum, a cybersecurity risk analysis based on:\n- the intended purpose and reasonably foreseeable use,\n- conditions of use such as the operational environment or the assets to be protected, taking into account the length of time the product is expected to be in use.\n\nThe cybersecurity risk assessment shall indicate whether and, if so in what manner, the Essential Security Requirements (Annex I Part I, point (2))are applicable to the product and how those requirements are implemented.",
+          "questions": [
+            {
+              "id": "ES013-Q1",
+              "text": "Is there the technical documentation, records available confiming that the cybersecurity risk assessment was performed?",
+              "answer_type": "boolean",
+              "evidence_required": false
+            },
+            {
+              "id": "ES013-Q2",
+              "text": "Does the risk assessment process include consideration of external and internal context of the products use, and clear specification of the intended use of the products and conditions of use?",
+              "answer_type": "boolean",
+              "evidence_required": false
+            },
+            {
+              "id": "ES013-Q3",
+              "text": "Does the technical documentation provide information (based on the cybersecurity risk assessment) on applicability of essential security and vulnerability handling requirements, as stated in Annex I?",
+              "answer_type": "boolean",
+              "evidence_required": false
+            },
+            {
+              "id": "ES013-Q4",
+              "text": "Does the technical documentation provide a procedure for systematic updating the cybersecurity risk assessment, including how often, under what circumstances, conditions is the risk assessment updated during the support period?",
+              "answer_type": "text",
+              "evidence_required": false
+            },
+            {
+              "id": "ES013-Q5",
+              "text": "Is there a documentation available confirming that the results of the risk assessment were taken into consideration throughout the products lifecycle (planning, design, development, production, delivery, maintenance)?",
+              "answer_type": "boolean",
+              "evidence_required": false
+            },
+            {
+              "id": "ES013-Q6",
+              "text": "Do you (if so,describe how) systematically document relevant cybersecurity aspects concerning the products (including vulnerabilities of which you become aware, relevant information provided by third parties)?",
+              "answer_type": "text",
+              "evidence_required": false
+            }
+          ]
+        },
+        {
+          "id": "ES014",
+          "requirement": "Copy of the EU declaration of conformity",
+          "cra_reference": "Article 31(4)",
+          "section": "",
+          "hint": "The technical documentation drawn up before the products are placed on the market, shall be continuously updated, at least during the support period.\nYou shall keep the technical documentation and the EU declaration of conformity available for the market surveillance authorities for at least 10 years after the product has been placed on the market or for the support period, whichever is longer.",
+          "questions": [
+            {
+              "id": "ES014-Q1",
+              "text": "Are the technical documentation and correspondence relating to any conformity assessment procedure drawn up in an official language of the Member State in which the notified body is established or in a language acceptable to that body?",
+              "answer_type": "boolean",
+              "evidence_required": false
+            },
+            {
+              "id": "ES014-Q2",
+              "text": "How is the process of keeping the technical documentation and the EU declaration of conformity at the disposal of the market surveillance authorities organized?",
+              "answer_type": "text",
+              "evidence_required": false
+            },
+            {
+              "id": "ES014-Q3",
+              "text": "Does the manufacturer ensure that procedures are in place for products, that are part of a series of production to remain in conformity with this Regulation?",
+              "answer_type": "boolean",
+              "evidence_required": false
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -41,6 +41,7 @@ async function verifyAuthenticatedOSCRAT(page, expectedEmail) {
 
 test.describe('OSCRAT bootstrap and browser UI', () => {
   test('verifies auto-bootstrapped admin user and team via NextAuth API', async () => {
+    test.skip(!hasProfile('oscrat'), 'oscrat profile not in CRA_PROFILES');
     const client = await oscratApiLogin();
     const teamsResp = await client.request('GET', '/api/teams', {
       headers: { Accept: 'application/json' },
@@ -54,6 +55,7 @@ test.describe('OSCRAT bootstrap and browser UI', () => {
   });
 
   test('logs in via Authelia OIDC PKCE and renders team workspace', async ({ browser }) => {
+    test.skip(!hasProfile('oscrat'), 'oscrat profile not in CRA_PROFILES');
     test.skip(!hasProfile('sso'), 'sso profile not in CRA_PROFILES');
 
     const context = await browser.newContext({ storageState: authStatePath() });
@@ -82,6 +84,7 @@ test.describe('OSCRAT bootstrap and browser UI', () => {
   });
 
   test('logs in via credentials form in a fresh context and renders team workspace', async ({ browser }) => {
+    test.skip(!hasProfile('oscrat'), 'oscrat profile not in CRA_PROFILES');
     const password = readSecretFile(OSCRAT_PASS_FILE, 'OSCRAT_PASS_FILE');
     const context = await browser.newContext();
     const page = await context.newPage();

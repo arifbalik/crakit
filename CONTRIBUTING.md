@@ -29,13 +29,15 @@ For security vulnerabilities, follow [SECURITY.md](SECURITY.md) instead of openi
 ## CI and image publishing
 
 - `.github/workflows/e2e.yml` runs end-to-end verification on `main` pushes, pull requests touching
-  Compose, Go, config, or host paths, and manual dispatch. It boots `core` with `step-ca` and
-  Dependency-Track `5.2.3`, runs OSCRAT migrations and bootstrap, and checks `crakit product add`,
-  2 MiB streaming `/v1/release`, DT v5 webhooks into OSCRAT, and `crakit-exporter` metrics.
-- `.github/workflows/publish-images.yml` builds and pushes `linux/amd64` `crakit`, `oscrat-frontend`
-  (Matomo disabled), and `oscrat-jobrunner` pinned to `UnicisTech/OSCRAT@c2e4eeb` to GHCR. Upstream
-  `Dockerfile.jobrunner` installs `syft` unpinned. Keyless Cosign signing runs automatically when the
-  repository is public, or when opted in via `sign_on_private` on manual dispatch.
+  Compose, Go, config, or host paths, and manual dispatch. It boots `core` with `local-ca`
+  (`step-ca`), Dependency-Track `5.2.3`, and the optional `oscrat`, `sso`, and `observability`
+  profiles, and checks `crakit product add`, 2 MiB streaming `/v1/release`, DT v5 webhooks, and
+  `crakit-exporter` metrics.
+- `.github/workflows/publish-images.yml` builds and pushes multi-arch (`linux/amd64` and
+  `linux/arm64`) `crakit`, `oscrat-frontend` (Matomo disabled), and `oscrat-jobrunner` pinned to
+  `arifbalik/OSCRAT@2b01c16` to GHCR. Upstream `Dockerfile.jobrunner` installs `syft` unpinned.
+  Keyless Cosign signing runs automatically when the repository is public, or when opted in via
+  `sign_on_private` on manual dispatch.
 
 ## Commits
 

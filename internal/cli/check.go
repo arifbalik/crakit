@@ -34,7 +34,7 @@ func hasPersonalRef(line string) bool {
 }
 
 var allProfiles = []string{
-	"local-ca", "oscrat-worker", "gitea", "gitlab", "ota",
+	"local-ca", "oscrat", "oscrat-worker", "gitea", "gitlab", "ota",
 	"observability", "vpn", "sso", "signing", "backup",
 }
 

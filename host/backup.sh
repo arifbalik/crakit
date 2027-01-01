@@ -98,7 +98,7 @@ CREATED_DUMPS=()
 dump_db() {
   local svc="$1" user="$2" db="$3"
   local cid
-  cid="$(docker compose --profile gitea --profile ota ps -q "$svc" 2>/dev/null || true)"
+  cid="$(docker compose --profile oscrat --profile gitea --profile ota ps -q "$svc" 2>/dev/null || true)"
   if [ -z "$cid" ]; then
     echo "Skipping $svc (not running)."
     return 0
@@ -165,7 +165,7 @@ esac
 # encrypted inside Restic — ensure RESTIC_PASSWORD is escrowed off-box.
 docker compose "${RESTIC_ARGS[@]}" restic backup \
   /src/pg_dumps /src/host-secrets /src/host-config /src/host-env \
-  /src/seaweed /src/dtrack /src/step-ca /src/gitea /src/woodpecker \
+  /src/seaweed /src/dtrack /src/triage /src/step-ca /src/gitea /src/woodpecker \
   /src/hawkbit /src/headscale /src/openbao /src/box-sbom
 
 echo "Verifying Restic repository integrity (5% data subset)..."
@@ -187,13 +187,15 @@ if command -v crakit >/dev/null 2>&1; then
     svc_name="$(basename "$f" | sed -E 's/-[0-9]{8}T[0-9]{6}Z\.dump$//')"
     DUMPED_DBS="${DUMPED_DBS:+${DUMPED_DBS},}${svc_name}"
   done
-  crakit sync-oscrat \
-    --backup-status ok \
-    --backup-scheme "$BACKUP_SCHEME" \
-    --backup-verified \
-    --backup-dbs "$DUMPED_DBS" \
-    --backup-detail "Automated host/backup.sh snapshot and 5% integrity check completed." \
-    || echo "WARN: could not sync backup status to OSCRAT (non-fatal)." >&2
+  if [ -n "$(docker compose --profile oscrat ps -q oscrat-frontend 2>/dev/null || true)" ]; then
+    crakit sync-oscrat \
+      --backup-status ok \
+      --backup-scheme "$BACKUP_SCHEME" \
+      --backup-verified \
+      --backup-dbs "$DUMPED_DBS" \
+      --backup-detail "Automated host/backup.sh snapshot and 5% integrity check completed." \
+      || echo "WARN: could not sync backup status to OSCRAT (non-fatal)." >&2
+  fi
 fi
 
 echo "Backup complete."

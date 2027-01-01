@@ -22,7 +22,8 @@ container image references. Air-gapped sites pull and save images on their own c
 | :--- | :--- | :--- | :--- |
 | Traefik (`traefik:v3.7.23`) | `core` | MIT | Static routing, no `docker.sock`, JSON logs |
 | OWASP Dependency-Track (`dependencytrack/*:5.2.3`) | `core` | Apache-2.0 | `DT_*` env vars, embedded Postgres queues; v4 upgrades require `v4-migrator:5.2.3` |
-| OSCRAT (`UnicisTech/OSCRAT`) | `core` / `oscrat-worker` | Apache-2.0 | Pinned to `c2e4eeb` in `publish-images.yml`; Matomo off; UID `1000`; `Dockerfile.jobrunner` installs `syft` unpinned |
+| OSCRAT (`arifbalik/OSCRAT`, fork of `UnicisTech/OSCRAT`) | `oscrat` / `oscrat-worker` | Apache-2.0 | Optional legacy UI; pinned to `2b01c16` in `publish-images.yml`; Matomo off; UID `1000`; `Dockerfile.jobrunner` installs `syft` unpinned |
+| CRA compliance catalogs (`internal/compliance/catalogs/`) | `core` | Apache-2.0 | Embedded manufacturer and Annex VII requirement catalogs adapted from OSCRAT Platform compliance assessments |
 | SeaweedFS (`chrislusf/seaweedfs:4.30`) | `core` | Apache-2.0 | Internal-only S3 archive with non-Admin IAM |
 | PostgreSQL (`postgres:16-alpine`) | `core` / `gitea` / `ota` | PostgreSQL License | Isolated container per app |
 | step-ca (`smallstep/step-ca:0.27.5`) | `local-ca` | Apache-2.0 | Optional dev/lab internal CA |
@@ -58,7 +59,7 @@ container image references. Air-gapped sites pull and save images on their own c
 2. Generate and archive a release SPDX SBOM with `syft` (automated SBOM export helper scripts are not
    bundled in this repository).
 3. Verify keyless Cosign signatures on `crakit`, `oscrat-frontend` (Matomo off, UID `1000`), and
-   `oscrat-jobrunner` (pinned to `UnicisTech/OSCRAT@c2e4eeb`; keyless Cosign runs on public repos or
+   `oscrat-jobrunner` (pinned to `arifbalik/OSCRAT@2b01c16`; keyless Cosign runs on public repos or
    when `sign_on_private` is enabled; upstream `Dockerfile.jobrunner` installs `syft` unpinned).
 4. Update this file whenever container images or vendored configs change.
 5. Verify the manual air-gap `docker save` and `docker load` workflow on a staging host.

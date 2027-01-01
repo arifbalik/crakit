@@ -6,8 +6,9 @@ hardening scripts. [README.md](README.md) describes what it does and how to run 
 
 ## Shape
 
-- `cmd/crakit/` and `internal/` (`cli`, `exporter`, `triage`) build a single static Go binary with zero
-  external dependencies (`go.mod`), packaged in a `FROM scratch` container (`Dockerfile`).
+- `cmd/crakit/` and `internal/` (`cli`, `compliance`, `exporter`, `triage`) build a single static Go
+  binary with zero external dependencies (`go.mod`), packaged in a `FROM scratch` container
+  (`Dockerfile`).
 - `docker-compose.yml` defines `core` (Traefik, Dependency-Track, SeaweedFS, `triage-bridge` with
   embedded CRA compliance UI) and opt-in profiles (`local-ca`, `oscrat`, `oscrat-worker`, `ota`,
   `signing`, `gitea`, `gitlab`, `observability`, `vpn`, `sso`, `backup`). `docker-compose.dev.yml` is

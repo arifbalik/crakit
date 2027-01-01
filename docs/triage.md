@@ -2,19 +2,21 @@
 
 `crakit serve` (`internal/triage/server.go`) is a zero-dependency Go HTTP server running in a
 `FROM scratch` container (`triage-bridge`). It mediates between CI pipelines, Dependency-Track,
-SeaweedFS, hawkBit, OpenBao, and OSCRAT so product repositories do not talk to internal services
-directly.
+SeaweedFS, hawkBit, OpenBao, the embedded native CRA compliance store, and optional OSCRAT
+(`--profile oscrat`) so product repositories do not talk to internal services directly.
 
-It handles three flows:
+It handles four flows:
 
 1. Dependency-Track vulnerability and audit webhooks (`/webhook/dtrack`), Article 14 deadline
-   tracking, draft generation, and OSCRAT synchronization (vulnerabilities, VEX updates, incidents,
-   and CRA deadline tasks).
+   tracking, draft generation, native compliance store updates, and optional OSCRAT synchronization
+   (vulnerabilities, VEX updates, incidents, and CRA deadline tasks).
 2. Single-request release ingestion (`/v1/release`), streaming uploads to temporary disk with SHA-256
-   digests and fanning them out to Dependency-Track, SeaweedFS, hawkBit, and OSCRAT (auto-creating
-   products and versions, attaching SBOMs and release manifests, and publishing Annex VII docs).
+   digests and fanning them out to Dependency-Track, SeaweedFS, the native compliance store, optional
+   hawkBit, and optional OSCRAT.
 3. Generic artifact and digest signing (`/v1/sign` and `/v1/sign/keys/<key>`) proxied to OpenBao
    Transit KMS (`--profile signing`). See [signing.md](signing.md) for the full signing API.
+4. Native CRA compliance web UI and dossier API (`/compliance/` and `/api/v1/compliance/*`),
+   generating EU Declarations of Conformity, Annex VII dossiers, OpenVEX, and ENISA SRP drafts.
 
 ## Environment variables
 
@@ -89,21 +91,24 @@ Accepts `multipart/form-data`:
   XML), and `artifact` parts. Relative folder paths (such as `boot/u-boot.bin`) are preserved; `..`
   path traversal is rejected.
 - SBOM handling: accepts CycloneDX JSON/XML or raw SPDX 2.2/2.3 tag-value/JSON files. Raw SPDX files
-  are merged and converted to CycloneDX 1.5 for Dependency-Track while the original SPDX files are
-  archived unmodified in SeaweedFS. CycloneDX JSON SBOMs (including SPDX conversions) are also
+  are merged and converted to CycloneDX 1.6 (with `bom-ref` and `dependencies` aligned with BSI
+  TR-03183-2) for Dependency-Track while the original SPDX files are archived unmodified in
+  SeaweedFS. When OSCRAT is configured, CycloneDX JSON SBOMs (including SPDX conversions) are also
   converted to CycloneDX 1.5 XML for OSCRAT `SbomReport` import (`FILE_IMPORT_SBOM`).
 - Fan-out: streams uploads to `/tmp` rather than buffering in RAM, computes SHA-256 digests for all
   archived files, uploads SBOMs to Dependency-Track (grouped under the parent product), archives files
-  in SeaweedFS, creates a hawkBit Distribution Set when `firmware` is present, and populates OSCRAT
-  with enriched product and version records, `SbomReport` imports, `OscratRepository` metadata,
-  optional `ConfigurationScanReport` imports, SBOM and manifest attachments, signing key metadata,
-  and Annex VII release evidence docs.
+  in SeaweedFS, records the release and SBOM check metadata in the native compliance store, creates a
+  hawkBit Distribution Set when `firmware` is present, and (when `--profile oscrat` is enabled)
+  populates OSCRAT with enriched product and version records, `SbomReport` imports,
+  `OscratRepository` metadata, optional `ConfigurationScanReport` imports, SBOM and manifest
+  attachments, signing key metadata, and Annex VII release evidence docs.
 
 ### `POST /v1/sync` and `POST /v1/sync/backup`
 
 Require `X-Triage-Token` matching `TRIAGE_WEBHOOK_SECRET_FILE`. `POST /v1/sync` runs an on-demand
-sync of Dependency-Track findings/VEX and hawkBit rollout history into OSCRAT. `POST /v1/sync/backup`
-records sanitized backup verification metadata in OSCRAT (called automatically by `host/backup.sh`).
+sync of Dependency-Track findings/VEX and hawkBit rollout history into OSCRAT (when configured).
+`POST /v1/sync/backup` records sanitized backup verification metadata in the native compliance store
+and, when configured, in OSCRAT (called automatically by `host/backup.sh`).
 
 ### `POST /v1/sign` and `GET /v1/sign/keys/<key>`
 
@@ -130,12 +135,13 @@ Routed through Traefik at `https://compliance.<domain>` (restricted by `admin-al
 ## Setup and product onboarding
 
 `crakit setup` creates `.env` and `./secrets/`, renders Traefik, Headscale, Authelia, and Grafana
-configs, mints a local TLS certificate if none is supplied, starts the stack, bootstraps the initial
-OSCRAT admin user and default team (`OSCRAT_TEAM_SLUG`), rotates Dependency-Track's default admin
-password, and mints the automation API key. It then provisions `CRAKIT_TRIAGE_WEBHOOK_SECRET` in
-Dependency-Track v5 via `POST /api/v2/secrets` (`PATCH` on `409`), matches the webhook publisher by
-`extensionName: "webhook"`, sets `destinationUrl` with a secret-ref `authHeaderValue`, and restarts
-`triage-bridge` and `crakit-exporter`.
+configs, mints a local TLS certificate if none is supplied, starts the stack, rotates
+Dependency-Track's default admin password, and mints the automation API key. When `--profile oscrat`
+is active, it also sets `OSCRAT_API_URL`, runs OSCRAT migrations, and bootstraps the initial OSCRAT
+admin user and default team (`OSCRAT_TEAM_SLUG`). It then provisions `CRAKIT_TRIAGE_WEBHOOK_SECRET`
+in Dependency-Track v5 via `POST /api/v2/secrets` (`PATCH` on `409`), matches the webhook publisher
+by `extensionName: "webhook"`, sets `destinationUrl` with a secret-ref `authHeaderValue`, and
+restarts `triage-bridge` and `crakit-exporter`.
 
 Additional onboarding and sync commands:
 
@@ -155,9 +161,10 @@ or vulnerability webhook if not pre-registered.
 Run unit tests locally:
 
 ```sh
-go test -race -v ./internal/triage
+go test -race -v ./internal/triage ./internal/compliance
 ```
 
-End-to-end verification in `.github/workflows/e2e.yml` boots `core` with `step-ca` and
-Dependency-Track `5.2.3`, runs OSCRAT migrations and bootstrap, and exercises `crakit product add`,
-2 MiB streaming `/v1/release` uploads, DT v5 webhooks into OSCRAT, and `crakit-exporter` metrics.
+End-to-end verification in `.github/workflows/e2e.yml` boots `core` with `local-ca` (`step-ca`),
+Dependency-Track `5.2.3`, and the optional `oscrat`, `sso`, and `observability` profiles, exercising
+`crakit product add`, 2 MiB streaming `/v1/release` uploads, DT v5 webhooks, and `crakit-exporter`
+metrics.

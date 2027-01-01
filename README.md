@@ -10,7 +10,8 @@ Keep your existing Git host and CI pipelines. When a build cuts a release, `crak
 - Sign releases without putting private keys on CI runners.
 - Scan software bills of materials (SBOMs) for known vulnerabilities and track EU CRA reporting
   deadlines (24h, 72h, 14d).
-- Manage CRA compliance files, risk assessments, and vulnerability triage in one place.
+- Manage CRA compliance checklists, EU Declarations of Conformity, Annex VII technical documentation
+  dossiers, ENISA SRP Article 14 drafts, and vulnerability triage in one place.
 - Archive release binaries, SBOMs, and signatures for the support lifecycle.
 - Stage and roll out firmware updates to devices in the field.
 
@@ -73,8 +74,10 @@ For bootloaders that embed signatures inside an image header (such as MCUboot), 
 
 ## Core and optional features
 
-The core stack always runs TLS reverse proxy routing, SBOM vulnerability scanning (Dependency-Track),
-CRA compliance and triage workflows (OSCRAT), and private release archiving (SeaweedFS).
+The core stack always runs TLS reverse proxy routing (Traefik), SBOM vulnerability scanning
+(Dependency-Track), private release archiving (SeaweedFS), and `triage-bridge` with the embedded
+native CRA compliance UI, EU DoC and Annex VII dossier generator, and ENISA SRP draft builder
+(`https://compliance.<domain>`).
 
 Enable optional features with `--profiles` during setup or `COMPOSE_PROFILES` in `.env`:
 
@@ -88,6 +91,7 @@ Enable optional features with `--profiles` during setup or `COMPOSE_PROFILES` in
 | `gitlab` | Self-hosted GitLab CE and runner (`amd64` only, conflicts with `gitea`) |
 | `vpn` | Private WireGuard mesh for remote ops and CI runners (Headscale) |
 | `local-ca` | Local certificate authority for lab or offline networks (step-ca) |
+| `oscrat` | Optional legacy OSCRAT compliance web UI and database |
 | `oscrat-worker` | Background SBOM and vulnerability scanner worker for OSCRAT |
 | `backup` | Encrypted off-box backups via `./host/backup.sh` (Restic) |
 
@@ -97,6 +101,9 @@ Enable optional features with `--profiles` during setup or `COMPOSE_PROFILES` in
 crakit doctor        # Check host health, disk, swap, and service configs
 crakit check         # Validate host scripts, configs, Compose files, and tests
 crakit render        # Re-render service configs after editing .env
+crakit dossier build # Build a CRA Annex VII technical documentation dossier ZIP
+crakit dossier verify # Verify dossier SHA-256 manifest and optional signature offline
+crakit sbom check    # Validate SBOM JSON against CRA and BSI TR-03183-2 rules
 crakit vex in out    # Convert OpenVEX advisories to CycloneDX VEX
 crakit sign keys     # Inspect and rotate signing keys
 ./host/backup.sh     # Run an encrypted off-box backup
@@ -106,7 +113,7 @@ crakit sign keys     # Inspect and rotate signing keys
 
 - [docs/architecture.md](docs/architecture.md): Services, subdomains, sizing, and security boundaries.
 - [docs/signing.md](docs/signing.md): Signing API, key rotation, HSM auto-unseal, and GitHub Actions options.
-- [docs/triage.md](docs/triage.md): Release upload API, vulnerability webhooks, and OSCRAT sync.
+- [docs/triage.md](docs/triage.md): Release upload API, vulnerability webhooks, native CRA compliance UI, and optional OSCRAT sync.
 - [docs/dns-and-tls.md](docs/dns-and-tls.md): Wildcard DNS, TLS certificates, Cloudflare Tunnels, and lab setups.
 - [docs/airgap.md](docs/airgap.md): Offline image bundling, CVE feed mirroring, and air-gapped operation.
 - [docs/provisioning.md](docs/provisioning.md): Factory provisioning, device PKI, and product end-of-life.

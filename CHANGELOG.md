@@ -11,13 +11,21 @@ Initial pre-1.0 public baseline preparation.
 
 ### Added
 
-- Single zero-dependency Go binary (`cmd/crakit`, `internal/cli`, `internal/triage`, `internal/exporter`)
-  packaged in a `FROM scratch` container (`Dockerfile`) for setup, config rendering, doctor/check
-  validation, product onboarding, OpenVEX to CycloneDX VEX conversion, Prometheus metrics, and the
-  `triage-bridge` HTTP service.
-- Hardened Docker Compose stack (`docker-compose.yml`) with `core` (Traefik, Dependency-Track, OSCRAT,
-  SeaweedFS, Prometheus, `crakit-exporter`, Grafana, `triage-bridge`) and opt-in profiles (`local-ca`,
-  `oscrat-worker`, `ota`, `gitea`, `gitlab`, `observability`, `vpn`, `sso`, `backup`).
+- Single zero-dependency Go binary (`cmd/crakit`, `internal/cli`, `internal/compliance`,
+  `internal/triage`, `internal/exporter`) packaged in a `FROM scratch` container (`Dockerfile`) for
+  setup, config rendering, doctor/check validation, product onboarding, native CRA compliance
+  management and dossier verification, SBOM validation, OpenVEX to CycloneDX VEX conversion,
+  Prometheus metrics, and the `triage-bridge` HTTP service.
+- Native CRA compliance engine embedded in `triage-bridge` (`https://compliance.<domain>`,
+  `/compliance/` and `/api/v1/compliance/*`) with embedded Apache-2.0 manufacturer and Annex VII
+  requirement catalogs, fail-closed Annex V Full and Annex VI Simplified EU DoC PDF generation,
+  compliance assessment PDFs, standalone OpenVEX v0.2.0 export, ENISA SRP 3-stage Article 14 drafts
+  (`auto_submit: false`), signed Annex VII technical documentation dossier ZIP packaging, and CLI
+  helpers (`crakit dossier build`, `crakit dossier verify`, `crakit sbom check`).
+- Hardened Docker Compose stack (`docker-compose.yml`) with `core` (Traefik, Dependency-Track,
+  SeaweedFS, `triage-bridge` with embedded CRA compliance UI) and opt-in profiles (`local-ca`,
+  `oscrat`, `oscrat-worker`, `ota`, `signing`, `gitea`, `gitlab`, `observability`, `vpn`, `sso`,
+  `backup`).
 - Per-service `internal: true` proxy bridges (`edge_*`), isolated per-app `postgres:16-alpine` containers
   and networks, explicit `dtrack_egress` and `backup_egress`, and `ca_internal`.
 - Debian 13 (Trixie) host hardening suite under `host/`: AppArmor, `auditd`, `fail2ban`, `sysctl`,
@@ -48,6 +56,9 @@ Initial pre-1.0 public baseline preparation.
 
 ### Changed
 
+- Moved `oscrat-frontend` and `oscrat-db` out of `core` into the optional `--profile oscrat` profile
+  and upgraded SPDX-to-CycloneDX conversion on `/v1/release` to CycloneDX 1.6 with `bom-ref` and
+  `dependencies` aligned with BSI TR-03183-2.
 - Migrated Dependency-Track to `5.2.3` (`dependencytrack/apiserver:5.2.3` and
   `dependencytrack/frontend:5.2.3`) using `DT_*` environment variables, embedded Postgres queues, search,
   cache, and metrics, management port `:9000`, and `dtrack-db` default `2g` (`4g` recommended for

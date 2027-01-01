@@ -52,6 +52,16 @@ func hasProfile(profiles, target string) bool {
 	return false
 }
 
+func oscratConfigured(env map[string]string) bool {
+	if hasProfile(env["COMPOSE_PROFILES"], "oscrat") {
+		return true
+	}
+	if strings.TrimSpace(os.Getenv("OSCRAT_API_URL")) != "" {
+		return true
+	}
+	return strings.TrimSpace(env["OSCRAT_API_URL"]) != ""
+}
+
 func missingLocalOSCRATImages(env map[string]string, activeProfiles string, exists func(string) bool) (frontend, jobrunner bool) {
 	fe := strings.TrimSpace(env["OSCRAT_FRONTEND_IMAGE"])
 	if fe == "" {
@@ -969,11 +979,15 @@ func RunSetup(root string, args []string) error {
 		fmt.Printf("[dry-run] set SSO_ENABLED=%t in .env\n", useSSO)
 		if useOSCRAT {
 			fmt.Println("[dry-run] set OSCRAT_API_URL=http://oscrat-frontend:4002 in .env")
+		} else if strings.TrimSpace(env["OSCRAT_API_URL"]) != "" {
+			fmt.Println("[dry-run] clear OSCRAT_API_URL in .env")
 		}
 	} else {
 		setEnvKey(envFile, "SSO_ENABLED", strconv.FormatBool(useSSO))
 		if useOSCRAT {
 			setEnvKey(envFile, "OSCRAT_API_URL", "http://oscrat-frontend:4002")
+		} else if strings.TrimSpace(env["OSCRAT_API_URL"]) != "" {
+			setEnvKey(envFile, "OSCRAT_API_URL", "")
 		}
 	}
 
@@ -1284,21 +1298,23 @@ func RunProductAdd(root string, args []string) error {
 		fmt.Println("SKIP: secrets/dtrack-metrics.key is empty; skipping Dependency-Track parent project creation.")
 	}
 
-	if oc, cfg, err := oscratClientFromRoot(root); err == nil {
-		_, created, perr := oc.EnsureProduct(slug, triage.ProductMeta{
-			DisplayName: displayName,
-			Acronym:     acronym,
-			Description: "CRA product " + slug,
-			Type:        prodType,
-			Category:    category,
-		})
-		if perr != nil {
-			return fmt.Errorf("OSCRAT product '%s' (team %s) failed: %w", displayName, cfg.OscratTeamSlug, perr)
-		}
-		if created {
-			fmt.Printf("OSCRAT product '%s' (team %s): created.\n", displayName, cfg.OscratTeamSlug)
-		} else {
-			fmt.Printf("OSCRAT product '%s' (team %s): already exists.\n", displayName, cfg.OscratTeamSlug)
+	if oscratConfigured(env) {
+		if oc, cfg, err := oscratClientFromRoot(root); err == nil {
+			_, created, perr := oc.EnsureProduct(slug, triage.ProductMeta{
+				DisplayName: displayName,
+				Acronym:     acronym,
+				Description: "CRA product " + slug,
+				Type:        prodType,
+				Category:    category,
+			})
+			if perr != nil {
+				return fmt.Errorf("OSCRAT product '%s' (team %s) failed: %w", displayName, cfg.OscratTeamSlug, perr)
+			}
+			if created {
+				fmt.Printf("OSCRAT product '%s' (team %s): created.\n", displayName, cfg.OscratTeamSlug)
+			} else {
+				fmt.Printf("OSCRAT product '%s' (team %s): already exists.\n", displayName, cfg.OscratTeamSlug)
+			}
 		}
 	}
 

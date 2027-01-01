@@ -673,3 +673,60 @@ func TestWriteAutheliaUsersFileReplacesReadOnlyPlaceholder(t *testing.T) {
 		t.Fatalf("expected mode 0444, got %o", info.Mode().Perm())
 	}
 }
+
+func TestOscratConfiguredOptional(t *testing.T) {
+	t.Setenv("OSCRAT_API_URL", "")
+	if oscratConfigured(map[string]string{"COMPOSE_PROFILES": "ota,sso"}) {
+		t.Fatal("expected oscratConfigured=false without oscrat profile or OSCRAT_API_URL")
+	}
+	if !oscratConfigured(map[string]string{"COMPOSE_PROFILES": "oscrat,sso"}) {
+		t.Fatal("expected oscratConfigured=true when oscrat profile is enabled")
+	}
+	if !oscratConfigured(map[string]string{"OSCRAT_API_URL": "http://oscrat-frontend:4002"}) {
+		t.Fatal("expected oscratConfigured=true when OSCRAT_API_URL is set in .env")
+	}
+	t.Setenv("OSCRAT_API_URL", "https://oscrat.lab.example")
+	if !oscratConfigured(map[string]string{}) {
+		t.Fatal("expected oscratConfigured=true when OSCRAT_API_URL is set in env")
+	}
+}
+
+func TestRenderGrafanaHubOscratOptional(t *testing.T) {
+	root := t.TempDir()
+	tmpl := filepath.Join(root, "tmpl.json")
+	out := filepath.Join(root, "out.json")
+	if err := os.WriteFile(tmpl, []byte(`{"panels":[{"id":100}]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".env"), []byte("CRA_DOMAIN=lab.example\nCOMPOSE_PROFILES=sso,observability\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("CRA_ACTIVE_SERVICES", "triage-bridge,dtrack")
+	if err := RenderGrafanaHub(root, tmpl, out); err != nil {
+		t.Fatalf("RenderGrafanaHub failed: %v", err)
+	}
+	raw, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(raw)
+	if !strings.Contains(text, "https://compliance.lab.example") {
+		t.Fatalf("expected CRA Compliance link in core Grafana hub:\n%s", text)
+	}
+	if strings.Contains(text, "https://oscrat.lab.example") {
+		t.Fatalf("unexpected OSCRAT link when oscrat service/profile is disabled:\n%s", text)
+	}
+
+	t.Setenv("CRA_ACTIVE_SERVICES", "triage-bridge,oscrat,dtrack")
+	if err := RenderGrafanaHub(root, tmpl, out); err != nil {
+		t.Fatalf("RenderGrafanaHub with oscrat failed: %v", err)
+	}
+	raw, err = os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), "https://oscrat.lab.example") {
+		t.Fatalf("expected OSCRAT link when oscrat service is active:\n%s", string(raw))
+	}
+}

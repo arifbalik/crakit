@@ -48,9 +48,10 @@ func hasSvc(svcs []string, needle string) bool {
 }
 
 func RenderGrafanaHub(root, tmplPath, outPath string) error {
+	env := LoadEnv(filepath.Join(root, ".env"))
 	domain := strings.TrimSpace(os.Getenv("CRA_DOMAIN"))
 	if domain == "" {
-		domain = LoadEnv(filepath.Join(root, ".env"))["CRA_DOMAIN"]
+		domain = env["CRA_DOMAIN"]
 	}
 	if domain == "" {
 		domain = "cra.local"
@@ -61,7 +62,7 @@ func RenderGrafanaHub(root, tmplPath, outPath string) error {
 	if len(svcs) == 0 || hasSvc(svcs, "triage-bridge") {
 		links = append(links, hubLink{"CRA Compliance", "DoC, Annex VII Dossiers & ENISA SRP", "https://compliance." + domain})
 	}
-	if len(svcs) == 0 || hasSvc(svcs, "oscrat") {
+	if hasSvc(svcs, "oscrat") || (len(svcs) == 0 && hasProfile(env["COMPOSE_PROFILES"], "oscrat")) {
 		links = append(links, hubLink{"OSCRAT", "CRA Compliance & Annex VII", "https://oscrat." + domain})
 	}
 	if len(svcs) == 0 || hasSvc(svcs, "dtrack") {
